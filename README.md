@@ -32,6 +32,40 @@ The retired `.hnmod` layout (`mixins/`, `content/`, `compatibility.json`, `tools
 `tools/package.py`, the audit crate, the old `.hnmod`) is kept as evidence under
 `../_shared/evidence/ironfurnaces/retired-hnmod-0.1.0/`; it is not part of this package.
 
+## Silver and the modded tiers
+
+Four furnaces beyond the jar's vanilla-only eight, each with the upstream speed and upgrades:
+
+| Furnace | Ticks per smelt | Crafted from | Upgrades |
+| --- | --- | --- | --- |
+| Silver | 140 | `c:ingots/silver` on an iron or copper furnace | copper → silver, iron → silver, silver → gold |
+| Allthemodium | 5 | allthemodium or stellarite ingots and blocks on a netherite furnace | netherite → allthemodium |
+| Vibranium | 3 | vibranium or infernium on an allthemodium furnace | allthemodium → vibranium |
+| Unobtainium | 1 | unobtainium or voidium on a vibranium furnace | vibranium → unobtainium |
+
+They need another mod's metals. Silver comes from any mod that fills
+`c:ingots/silver`, such as [Vast Ores](https://github.com/voltzz900/vast-ores).
+The modded tiers take Allthemodium's metals through `c:` tags, or
+[Vast Depths](https://github.com/voltzz900/vast-ores)' stellarite, infernium and
+voidium, which fill the same three steps; the `ironfurnaces:<tier>_ingots` and
+`ironfurnaces:<tier>_corners` item tags list both. With neither mod, the recipes
+are skipped and the furnaces are only reachable by command.
+
+The jar gates these recipes with `neoforge:tag_empty`; Horizon leaves a file
+with an unknown condition out, so the port drops the gate and relies on a
+recipe with an empty tag being skipped when it loads.
+
+## Not yet ported
+
+- **No rainbow furnace.** It needs every other tier and is left out; its assets stay inert.
+- **Augments, factory, generator, wireless heater, settings GUI, auto IO,
+- **Light 13 when lit** (the `minecraft:furnace` template) vs upstream 14.
+- **Vanilla-furnace → copper/iron upgrades** are implemented (the source is
+- `jovial`/`type` states are declared and default to 0; the spooky/xmas
+- The comparator uses the container path (furnace slot fullness), not
+- No custom particles, sounds or animation; the furnace template's are used.
+- The `c:furnaces` tags list the out-of-scope items; the loader drops the
+
 ## Commands
 
 Every step runs through the campaign slot registry, from the campaign root:
