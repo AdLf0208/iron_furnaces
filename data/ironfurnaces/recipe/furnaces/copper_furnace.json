@@ -6,12 +6,8 @@
     "###"
   ],
   "key": {
-    "#": {
-      "tag": "c:ingots/copper"
-    },
-    "X": {
-      "item": "minecraft:furnace"
-    }
+    "#": "#c:ingots/copper",
+    "X": "minecraft:furnace"
   },
   "result": {
     "id": "ironfurnaces:copper_furnace"

@@ -12,8 +12,9 @@ pub const OUTPUT: usize = 2;
 pub const SLOTS: usize = 3;
 
 /// The twelve tiers ported here. Silver and the three modded tiers
-/// (allthemodium, vibranium, unobtainium) are crafted from other mods'
-/// metals; the rainbow furnace is out of scope.
+/// (allthemodium, vibranium, unobtainium — voltzz900's PR #2 on
+/// `AdLf0208/iron_furnaces`) are crafted from other mods' metals; the
+/// rainbow (million) furnace stays out of scope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tier {
     Copper,
@@ -167,6 +168,8 @@ pub const UPGRADES: [Upgrade; 16] = [
         from: "ironfurnaces:copper_furnace",
         to: "ironfurnaces:iron_furnace",
     },
+    // PR #2's six, appended so the harness chain's first match for a source
+    // block is unchanged (copper→iron, iron→gold) for the existing legs.
     Upgrade {
         item: "ironfurnaces:upgrade_silver",
         from: "ironfurnaces:copper_furnace",
@@ -570,7 +573,8 @@ mod tests {
             upgrade_target("ironfurnaces:iron_furnace", "minecraft:diamond"),
             None
         );
-        // Silver sits between copper/iron and gold.
+        // Silver sits between copper/iron and gold: upgrade_silver is the
+        // copper one, upgrade_silver2 the iron one (the jar's recipes).
         assert_eq!(
             upgrade_target("ironfurnaces:copper_furnace", "ironfurnaces:upgrade_silver"),
             Some("ironfurnaces:silver_furnace")
@@ -578,6 +582,10 @@ mod tests {
         assert_eq!(
             upgrade_target("ironfurnaces:iron_furnace", "ironfurnaces:upgrade_silver"),
             None
+        );
+        assert_eq!(
+            upgrade_target("ironfurnaces:iron_furnace", "ironfurnaces:upgrade_silver2"),
+            Some("ironfurnaces:silver_furnace")
         );
         assert_eq!(
             upgrade_target("ironfurnaces:silver_furnace", "ironfurnaces:upgrade_gold2"),

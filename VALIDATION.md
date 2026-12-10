@@ -1,13 +1,18 @@
 # Validation
 
 The package is a native SDK `.hmod` (`api = "0.2"`), built against the campaign pin
-**Horizon `0b14f8acfd97fa2c750e42795249dcc981178ca4`** + mixins
+**Horizon `0a875da91dbb0fdcb7ba8c42c11341aa229af51a`** + mixins
 `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, for game **26.3**. Every step below ran through
 `ports/tools/build-slot.sh` with `CARGO_INCREMENTAL=0`; no bare `cargo` build, no `--target-dir`.
+The table below is the historical 0.2.2 review-fix ladder; the current one is in `notes.md` under
+`## 0.2.7 — saved state survives a panel close/reopen: verified`.
 
-Package **0.2.2**: `ironfurnaces.hmod`, **281,821 B**, sha256
-`71590264a3b1857466ff1b032856e1990fc2427ab564667e247438662b1250d7`, **487 entries**, no packed
-`Cargo.lock`. `src/runtime.rs` is byte-identical to the retired `.hnmod` port's file
+Current package **0.2.7**: `ironfurnaces.hmod`, **295,503 B**, sha256
+`eb6041a057bfbcfaf7771a462b830cc8322de04953e2c51949004f1b0325b42c`, **489 entries**, no packed
+`Cargo.lock`. All 14 in-game legs are green, with `SELFTEST=screen-state` ending `EXIT:1`; a fresh
+launcher build was still refused by the campaign-wide SDK outage, so the game binary was the
+already-exported 0.2.6 build (identical game behaviour; the only code delta is two pure helpers).
+`src/runtime.rs` is byte-identical to the retired `.hnmod` port's file
 (`2efd8c89bc21a5a4c6400d47724741c4968101a9acf01c4d009660841736bb29`), inside the archive too.
 
 | Check | Result | Log |

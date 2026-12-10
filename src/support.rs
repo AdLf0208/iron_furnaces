@@ -8,21 +8,27 @@
 //! The retired `.hnmod`'s `support.rs` and its eight per-hook helper files are folded in here; the
 //! mapping is in `notes.md` under `## Migration to the SDK format`.
 
-use std::sync::{Mutex, OnceLock};
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex, OnceLock};
 
 use mod_api::{
-    BlockEntityRef, BlockEntityTickEvent, BlockFace, BlockUpdateFlags, Command,
-    CommandArgumentValue, CommandInvocation, Compound, Direction, Flow, GameMode, Hand, Host,
-    HostSide, HostTransaction, ITEMS, Identifier, InteractionResult, ItemPlace, ItemResource,
-    ItemStack, LevelRef, ModContainer, RecipeInput, RecipeMatch, Registrar, RunModCommandEvent,
-    ServerHost, Tag, Text,
+    BlockEntityRef, BlockEntityTickEvent, BlockFace, BlockState, BlockUpdateFlags, Command,
+    CommandArgumentValue, CommandInvocation, CommandSource, Compound, Direction, Flow, GameMode,
+    Hand, Host, HostSide, HostTransaction, ITEMS, Identifier, InteractionResult, ItemPlace,
+    ItemResource, ItemStack, LevelHost, LevelRef, ModContainer, NeighbourUpdate, RecipeInput,
+    RecipeMatch, Registrar, RunModCommandEvent, ServerHost, Tag, Text,
 };
 
 use crate::runtime::{FUEL, INPUT, OUTPUT, SLOTS, State, Tick, Tier, UPGRADES, upgrade_target};
 
-/// The vanilla `furnace` class every tier block uses as its template, and the menu its container
-/// shows.
+/// The vanilla `furnace` class every tier block uses as its template.
 const VANILLA_FURNACE: &str = "minecraft:furnace";
+/// The furnace's own menu type, declared in `data/ironfurnaces/horizon/menu/furnace_settings.json`.
+/// It carries the same three container slots and four flame/arrow data slots as the vanilla
+/// furnace menu, plus two data slots that tell the drawn settings GUI the mode and subtract.
+const SETTINGS_MENU: &str = "ironfurnaces:furnace_settings";
+/// The menu's data slots: flame (2), arrow (2), redstone mode and subtract.
+const SETTINGS_DATA_SLOTS: usize = 6;
 /// The two items of `AbstractFurnaceBlockEntity`'s wet-sponge branch (input and fuel).
 const WET_SPONGE: &str = "minecraft:wet_sponge";
 const BUCKET: &str = "minecraft:bucket";
@@ -111,6 +117,59 @@ fn may_replace(mode: GameMode, may_use: Option<bool>) -> bool {
     }
 }
 
+/// Who submitted `/ironfurnaces upgrade`. The command has no held item to authorize a
+/// block replacement, so a player's game mode is its only gate; a non-player source
+/// (console, command block, function, minecart) is trusted as before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UpgradeActor {
+    Console,
+    Spectator,
+    Adventure,
+    Survival,
+    Creative,
+    /// A player whose game mode could not be read: fail closed.
+    UnknownPlayer,
+}
+
+impl UpgradeActor {
+    /// The mode a refused reply names.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Console => "console",
+            Self::Spectator => "spectator",
+            Self::Adventure => "adventure",
+            Self::Survival => "survival",
+            Self::Creative => "creative",
+            Self::UnknownPlayer => "unknown",
+        }
+    }
+}
+
+/// Whether this source may replace a furnace through the **itemless** harness command.
+/// Spectator changes nothing; adventure has no held item for `mayUseItemAt` to allow,
+/// so the command is refused there too. Survival, creative and non-player sources may run it.
+fn may_upgrade_command(actor: UpgradeActor) -> bool {
+    !matches!(
+        actor,
+        UpgradeActor::Spectator | UpgradeActor::Adventure | UpgradeActor::UnknownPlayer
+    )
+}
+
+/// Reduce a command's source to the rule's pure input. Only a player has a game mode;
+/// the console, command blocks, functions and minecarts are all trusted as one kind.
+fn upgrade_actor(host: &dyn Host, source: &CommandSource) -> UpgradeActor {
+    let CommandSource::Player { player, .. } = source else {
+        return UpgradeActor::Console;
+    };
+    match player.game_mode(host) {
+        Some(GameMode::Spectator) => UpgradeActor::Spectator,
+        Some(GameMode::Adventure) => UpgradeActor::Adventure,
+        Some(GameMode::Survival) => UpgradeActor::Survival,
+        Some(GameMode::Creative) => UpgradeActor::Creative,
+        None => UpgradeActor::UnknownPlayer,
+    }
+}
+
 /// Upgrades waiting for their replacement's first tick.
 static QUEUED: Mutex<Queued<Contents>> = Mutex::new(Queued::new());
 
@@ -150,7 +209,8 @@ fn bare_names() -> Vec<&'static str> {
         .collect()
 }
 
-/// Input, fuel and output, reachable from every face, shown as the vanilla furnace menu.
+/// Input, fuel and output, reachable from every face, shown on the mod's own furnace panel: the
+/// same three slots and ids as the vanilla furnace menu, with the settings GUI drawn over them.
 fn container() -> ModContainer {
     let all = vec![INPUT, FUEL, OUTPUT];
     ModContainer {
@@ -165,7 +225,7 @@ fn container() -> ModContainer {
         ],
         inputs: vec![INPUT, FUEL],
         outputs: vec![OUTPUT],
-        menu: Some(VANILLA_FURNACE.to_owned()),
+        menu: Some(SETTINGS_MENU.to_owned()),
     }
 }
 
@@ -213,13 +273,14 @@ pub fn tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
     let Some(level) = host.level(dimension) else {
         return;
     };
-    // The container declares three slots and the furnace menu four data slots; a block entity made
+    // The container declares three slots and the menu six data slots: four for the flame and
+    // arrow, then the mode and subtract the drawn settings GUI highlights. A block entity made
     // before a slot count changed is padded rather than indexed out of bounds.
     if event.entity.items.len() < SLOTS {
         event.entity.items.resize(SLOTS, None);
     }
-    if event.entity.data.len() < 4 {
-        event.entity.data.resize(4, 0);
+    if event.entity.data.len() < SETTINGS_DATA_SLOTS {
+        event.entity.data.resize(SETTINGS_DATA_SLOTS, 0);
     }
     {
         let entity = &mut *event.entity;
@@ -305,6 +366,13 @@ pub fn tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
     event.entity.data[2] = state.progress;
     event.entity.data[3] = state.total;
     sync_lit(&mut *host, pos, state.is_burning());
+    // Mirror the gated comparator strength from the live slots; the Part's `analog_output` hook
+    // cannot resolve this block entity from its position, so it reads the mirror instead.
+    let mode = int(&event.entity.nbt, KEY_REDSTONE_MODE);
+    let subtract = int(&event.entity.nbt, KEY_REDSTONE_SUBTRACT);
+    event.entity.data[4] = mode;
+    event.entity.data[5] = subtract;
+    publish_signal(&mut *host, level, pos, &event.entity.items, mode, subtract);
 }
 
 /// The smelting recipe for `stack`, through the game's own matcher (a data pack's smelting recipe
@@ -460,11 +528,15 @@ pub fn right_click(host: HostSide<'_>, event: &mut mod_api::RightClickBlockEvent
     }
     let click = event.click;
     let pos = click.pos;
-    let Some(held) = click.stack.cloned() else {
-        return Flow::Continue;
-    };
+    let held = click.stack.cloned();
     let HostSide::Server(server) = host else {
         return Flow::Continue;
+    };
+    // A click that is not a tier upgrade opens the furnace's own settings panel. The engine never
+    // opens a mod container's menu by itself, so both an empty hand and an item the upgrade chain
+    // does not consume take this route (the stepcrafter pattern).
+    let Some(held) = held else {
+        return open_furnace_menu(&mut *server, event);
     };
     let Some(player) = server.player(click.player) else {
         return Flow::Continue;
@@ -490,7 +562,7 @@ pub fn right_click(host: HostSide<'_>, event: &mut mod_api::RightClickBlockEvent
         return Flow::Continue;
     };
     let Some(target) = upgrade_target(&source, &held.item().id(&*server)) else {
-        return Flow::Continue;
+        return open_furnace_menu(&mut *server, event);
     };
     // One upgrade item, unless the player is creative (their hand gives without losing any).
     let take = (
@@ -501,6 +573,36 @@ pub fn right_click(host: HostSide<'_>, event: &mut mod_api::RightClickBlockEvent
         ItemResource::of(&held),
     );
     if !apply_upgrade(&mut *server, level, pos, target, Some(take)) {
+        return Flow::Continue;
+    }
+    *event.cancellation_result = InteractionResult::Success;
+    Flow::Cancel
+}
+
+/// Open the clicked furnace's own menu on the server: a mod container is not opened by the engine,
+/// so without this call the click would leave the player with no screen at all. A spectator and a
+/// dead player cannot open containers, matching the vanilla furnace's own checks.
+fn open_furnace_menu(
+    server: &mut dyn ServerHost,
+    event: &mut mod_api::RightClickBlockEvent<'_>,
+) -> Flow {
+    let click = event.click;
+    let Some(player) = server.player(click.player) else {
+        return Flow::Continue;
+    };
+    if !matches!(
+        player.game_mode(&*server),
+        Some(GameMode::Survival | GameMode::Creative | GameMode::Adventure)
+    ) {
+        return Flow::Continue;
+    }
+    let Some(level) = player.level(&*server) else {
+        return Flow::Continue;
+    };
+    let Some(entity) = server.block_entity(level, click.pos) else {
+        return Flow::Continue;
+    };
+    if !player.open_menu(&mut *server, entity).unwrap_or(false) {
         return Flow::Continue;
     }
     *event.cancellation_result = InteractionResult::Success;
@@ -669,6 +771,10 @@ pub fn declare_commands(commands: &mut Vec<Command>) {
         "ironfurnaces upgrade <pos:block_pos> <steps:integer>",
         OPERATOR_LEVEL,
     ));
+    commands.push(Command::op(
+        "ironfurnaces redstone <pos:block_pos> <mode:integer> [subtract:integer]",
+        OPERATOR_LEVEL,
+    ));
 }
 
 /// Run `/ironfurnaces info <pos>` and take it.
@@ -713,8 +819,57 @@ pub fn run_command(host: &mut dyn ServerHost, event: &mut RunModCommandEvent<'_>
                 say(host, "Usage: /ironfurnaces upgrade <x> <y> <z> <steps>");
                 return Flow::Cancel;
             };
+            // Reviewer finding: a spectator operator's command reached `upgrade_steps` →
+            // `apply_upgrade` and replaced the block. Gate the source *before* any write;
+            // a console command has no game mode and is unaffected.
+            let actor = upgrade_actor(&*host, event.source);
+            if !may_upgrade_command(actor) {
+                say(
+                    host,
+                    &format!(
+                        "ironfurnaces upgrade {} {} {} refused: {} mode cannot replace a furnace",
+                        pos[0],
+                        pos[1],
+                        pos[2],
+                        actor.label()
+                    ),
+                );
+                return Flow::Cancel;
+            }
             let steps = integer(invocation, "steps").unwrap_or(1);
             let line = upgrade_steps(host, pos, steps);
+            say(host, &line);
+        }
+        ["ironfurnaces", "redstone"] => {
+            if !may_read(event.source.permission()) {
+                say(
+                    host,
+                    &format!(
+                        "ironfurnaces redstone needs an operator (permission level {OPERATOR_LEVEL})"
+                    ),
+                );
+                return Flow::Cancel;
+            }
+            let Some(pos) = block_pos(invocation, "pos") else {
+                say(
+                    host,
+                    "Usage: /ironfurnaces redstone <x> <y> <z> <mode> [subtract]",
+                );
+                return Flow::Cancel;
+            };
+            let Some(mode) = integer(invocation, "mode") else {
+                say(
+                    host,
+                    "Usage: /ironfurnaces redstone <x> <y> <z> <mode> [subtract]",
+                );
+                return Flow::Cancel;
+            };
+            let line = set_redstone(
+                host,
+                pos,
+                mode,
+                integer(invocation, "subtract").unwrap_or(0),
+            );
             say(host, &line);
         }
         _ => say(host, "Usage: /ironfurnaces info <x> <y> <z>"),
@@ -845,6 +1000,196 @@ fn block_pos(invocation: &CommandInvocation, name: &str) -> Option<[i32; 3]> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Comparator output / settings-gated redstone modes (0.2.4)
+// ---------------------------------------------------------------------------
+
+/// `AbstractFurnaceBlockEntity.getMaxStackSize()`: the container half of the artefact's
+/// `min(container.getMaxStackSize(), itemstack.getMaxStackSize())`.
+const CONTAINER_MAX_STACK: u32 = 64;
+/// The strength the jar scales a full container to before adding one for a non-empty slot.
+const SIGNAL_SCALE: f32 = 14.0;
+
+/// The jar's `getRedstoneSignalFromContainer` for the furnace branch, on plain fills.
+///
+/// Each fill is `(count, item_max_stack)`; a slot contributes `count / min(64, item_max)` when
+/// non-empty. The sum is divided by the slot count (three, for every tier of the furnace branch),
+/// scaled by 14 and floored, then one is added when any slot holds an item. This is byte-for-byte
+/// the formula at `BlockIronFurnaceBase.java:345-363` of commit `41fde020` (4.3.2); the generator
+/// and factory slot sets are out of scope, so the formula is tier-independent here.
+fn comparator_fullness(fills: &[(u32, u32)]) -> i32 {
+    if fills.is_empty() {
+        return 0;
+    }
+    let mut filled = 0.0f32;
+    let mut occupied = false;
+    for &(count, item_max) in fills {
+        if count > 0 {
+            let denominator = CONTAINER_MAX_STACK.min(item_max).max(1);
+            filled += count as f32 / denominator as f32;
+            occupied = true;
+        }
+    }
+    let scaled = filled / fills.len() as f32 * SIGNAL_SCALE;
+    scaled.floor() as i32 + i32::from(occupied)
+}
+
+/// The jar's redstone-mode gate (`getDirectSignal` / `calculateOutput`, lines 401-427 and
+/// 378-387): modes 0/1/2 (ignored/low/high) answer 0, mode 4 (comparator sub) subtracts
+/// `RedstoneSubtract` and clamps at zero, and every other mode (3 and any future value) answers
+/// the fullness unchanged. The pin clamps the result to 0..15 itself.
+pub(crate) fn gated_signal(fullness: i32, mode: i32, subtract: i32) -> i32 {
+    match mode {
+        0..=2 => 0,
+        4 => (fullness - subtract).max(0).clamp(0, 15),
+        _ => fullness.clamp(0, 15),
+    }
+}
+
+/// The two saved redstone-setting keys — the jar's `furnaceSettings[8]` (mode) and `[9]`
+/// (subtract), which upstream keeps in its `Redstone` int array. Both default to 0, so an
+/// unconfigured furnace is in mode 0 and answers no signal, exactly as upstream does.
+const KEY_REDSTONE_MODE: &str = "RedstoneMode";
+const KEY_REDSTONE_SUBTRACT: &str = "RedstoneSubtract";
+
+/// The last gated strength each furnace reported, keyed by level key and position.
+///
+/// The pin's `analog_output`/`block_signal` hooks receive a `&dyn LevelHost`, which can resolve a
+/// block entity but not from a position (only a `Host` can, through `block_entity(level, pos)`),
+/// and they are asked from inside the level's update. The furnace's own tick therefore mirrors its
+/// strength here and the Part reads the mirror — the pattern actuallyadditions and
+/// functionalstorage use for their comparators. A change wakes the comparators with one
+/// `OutputSignal` neighbour update; an equal value is free.
+type SignalKey = (String, [i32; 3]);
+type SignalCache = HashMap<SignalKey, i32>;
+
+static SIGNALS: LazyLock<Mutex<SignalCache>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn signals() -> std::sync::MutexGuard<'static, SignalCache> {
+    SIGNALS.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+/// The mirrored strength at `pos` in `dimension`, or 0 for a furnace that has not ticked here.
+pub(crate) fn signal_at(dimension: &str, pos: [i32; 3]) -> i32 {
+    signals()
+        .get(&(dimension.to_owned(), pos))
+        .copied()
+        .unwrap_or(0)
+        .clamp(0, 15)
+}
+
+/// Whether a block state is one of the twelve tier furnaces this mod declares. The Part is attached
+/// to the block entity type, which covers those blocks, so this keeps the hooks scoped to us.
+pub(crate) fn is_furnace_block(block: &str) -> bool {
+    Tier::from_block(block).is_some()
+}
+
+pub(crate) fn is_furnace_state(level: &dyn LevelHost, state: BlockState) -> bool {
+    level
+        .state_block(state)
+        .is_some_and(|block| Tier::from_block(block).is_some())
+}
+
+/// Recompute a furnace's gated strength from its live slots and settings, mirror it, and wake its
+/// neighbours when it changes. Called once per block-entity tick and by the settings command.
+fn publish_signal(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: [i32; 3],
+    items: &[Option<ItemStack>],
+    mode: i32,
+    subtract: i32,
+) {
+    // The jar's `getRedstoneSignalFromContainer` divides each non-empty slot's count by the
+    // smaller of the container's 64 and that item's own max stack (a bucket is 1, not 64).
+    let fills: Vec<(u32, u32)> = items
+        .iter()
+        .map(|slot| {
+            slot.as_ref().map_or_else(
+                || (0, CONTAINER_MAX_STACK),
+                |stack| {
+                    (
+                        stack.count(),
+                        host.max_stack_size(stack.item())
+                            .unwrap_or(CONTAINER_MAX_STACK),
+                    )
+                },
+            )
+        })
+        .collect();
+    let strength = gated_signal(comparator_fullness(&fills), mode, subtract);
+    let dimension = host.dimension().to_owned();
+    let changed = signals().insert((dimension, pos), strength) != Some(strength);
+    if changed && let Some(state) = level.block_state(&*host, pos) {
+        let _ = level.update_neighbors(host, pos, state, NeighbourUpdate::OutputSignal);
+    }
+}
+
+/// `/ironfurnaces redstone <pos> <mode> [subtract]`: set the jar's redstone setting and re-publish
+/// the strength in this same server call. A documented extension for the missing settings GUI
+/// (the screen itself stays a client slice), and the harness's way to prove the settings gate.
+fn set_redstone(host: &mut dyn ServerHost, pos: [i32; 3], mode: i32, subtract: i32) -> String {
+    let Some(level) = host.level(host.dimension()) else {
+        return NO_FURNACE.to_owned();
+    };
+    let Some(tier) = block_id(&*host, level, pos)
+        .as_deref()
+        .and_then(Tier::from_block)
+    else {
+        return NO_FURNACE.to_owned();
+    };
+    let Some(entity) = host.block_entity(level, pos) else {
+        return NO_FURNACE.to_owned();
+    };
+    let mut data = Compound::new();
+    set_int(&mut data, KEY_REDSTONE_MODE, mode);
+    set_int(&mut data, KEY_REDSTONE_SUBTRACT, subtract);
+    let _ = entity.merge_data(host, data);
+    let items: Vec<Option<ItemStack>> = (0..SLOTS)
+        .map(|slot| entity.item_slot(&*host, slot as u32).ok().flatten())
+        .collect();
+    publish_signal(host, level, pos, &items, mode, subtract);
+    format!(
+        "ironfurnaces redstone {} {} {} tier={} mode={mode} subtract={subtract}",
+        pos[0],
+        pos[1],
+        pos[2],
+        tier.label()
+    )
+}
+
+/// The server half of a click on the drawn settings GUI. Upstream sends
+/// `PacketFurnaceSettings(pos, 8/9, value)` from its screen; here the stamped `screen_click` maps
+/// the pixel to a menu button id and this hook writes the same two saved keys, re-publishes the
+/// comparator strength in this call, and tells the clicking player the value it wrote.
+pub fn settings_button(host: &mut dyn ServerHost, event: &mut mod_api::MenuButtonEvent<'_>) {
+    let Some(press) = crate::screen::SettingsPress::of(event.context.id) else {
+        return;
+    };
+    if event.entity.data.len() < SETTINGS_DATA_SLOTS {
+        event.entity.data.resize(SETTINGS_DATA_SLOTS, 0);
+    }
+    let mode = int(&event.entity.nbt, KEY_REDSTONE_MODE);
+    let subtract = int(&event.entity.nbt, KEY_REDSTONE_SUBTRACT);
+    let (mode, subtract) = crate::screen::apply(press, mode, subtract);
+    set_int(&mut event.entity.nbt, KEY_REDSTONE_MODE, mode);
+    set_int(&mut event.entity.nbt, KEY_REDSTONE_SUBTRACT, subtract);
+    // The client reads the values back from the menu's data slots on the next change.
+    event.entity.data[4] = mode;
+    event.entity.data[5] = subtract;
+    let pos = event.context.pos;
+    if let Some(level) = host.level(host.dimension()) {
+        publish_signal(&mut *host, level, pos, &event.entity.items, mode, subtract);
+    }
+    if let Some(player) = host.player(event.context.player) {
+        let line = format!(
+            "ironfurnaces settings {} {} {} mode={mode} subtract={subtract}",
+            pos[0], pos[1], pos[2]
+        );
+        let _ = player.tell(&mut *host, Text::literal(line));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -876,7 +1221,12 @@ mod tests {
         assert_eq!(declared.slots, 3);
         assert_eq!(declared.inputs, vec![0, 1]);
         assert_eq!(declared.outputs, vec![2]);
-        assert_eq!(declared.menu.as_deref(), Some("minecraft:furnace"));
+        // The three slot ids stay vanilla's; the menu type is ours so the drawn settings panel
+        // opens on a right click (a mod container is not opened by the engine itself).
+        assert_eq!(
+            declared.menu.as_deref(),
+            Some("ironfurnaces:furnace_settings")
+        );
         for face in declared.faces {
             assert_eq!(face, vec![0, 1, 2], "every face reaches all three slots");
         }
@@ -1104,6 +1454,42 @@ mod tests {
     }
 
     #[test]
+    fn a_console_upgrade_command_is_unaffected_by_the_mode_gate() {
+        assert!(
+            may_upgrade_command(UpgradeActor::Console),
+            "the console has no game mode and stays trusted"
+        );
+    }
+
+    #[test]
+    fn a_spectator_cannot_upgrade_a_furnace_by_command() {
+        assert!(!may_upgrade_command(UpgradeActor::Spectator));
+    }
+
+    #[test]
+    fn an_adventure_player_cannot_upgrade_by_the_itemless_command() {
+        assert!(
+            !may_upgrade_command(UpgradeActor::Adventure),
+            "adventure's may-use check needs a held item; the command has none"
+        );
+    }
+
+    #[test]
+    fn a_survival_operator_can_upgrade_by_command() {
+        assert!(may_upgrade_command(UpgradeActor::Survival));
+    }
+
+    #[test]
+    fn a_creative_operator_can_upgrade_by_command() {
+        assert!(may_upgrade_command(UpgradeActor::Creative));
+    }
+
+    #[test]
+    fn an_unreadable_player_game_mode_fails_closed() {
+        assert!(!may_upgrade_command(UpgradeActor::UnknownPlayer));
+    }
+
+    #[test]
     fn a_clicks_face_normal_names_the_block_face() {
         assert_eq!(face_of([0, 1, 0]), Some(BlockFace::Up));
         assert_eq!(face_of([0, 0, 1]), Some(BlockFace::South));
@@ -1130,8 +1516,63 @@ mod tests {
             next_tier("ironfurnaces:diamond_furnace"),
             Some("ironfurnaces:emerald_furnace")
         );
-        // The chain ends at netherite, and a non-furnace has no next tier.
-        assert_eq!(next_tier("ironfurnaces:netherite_furnace"), None);
+        // The modded tiers chain on from netherite; the chain ends at unobtainium.
+        assert_eq!(
+            next_tier("ironfurnaces:netherite_furnace"),
+            Some("ironfurnaces:allthemodium_furnace")
+        );
+        assert_eq!(
+            next_tier("ironfurnaces:allthemodium_furnace"),
+            Some("ironfurnaces:vibranium_furnace")
+        );
+        assert_eq!(next_tier("ironfurnaces:unobtainium_furnace"), None);
         assert_eq!(next_tier("minecraft:stone"), None);
+    }
+
+    #[test]
+    fn an_empty_furnace_reads_zero() {
+        assert_eq!(comparator_fullness(&[(0, 64), (0, 64), (0, 64)]), 0);
+    }
+
+    #[test]
+    fn one_full_stack_reads_five() {
+        // 64/64 / 3 * 14 = 4.67, floor 4, plus one for a non-empty slot.
+        assert_eq!(comparator_fullness(&[(64, 64), (0, 64), (0, 64)]), 5);
+    }
+
+    #[test]
+    fn three_full_stacks_read_fifteen() {
+        assert_eq!(comparator_fullness(&[(64, 64), (64, 64), (64, 64)]), 15);
+    }
+
+    #[test]
+    fn a_single_item_reads_one() {
+        assert_eq!(comparator_fullness(&[(1, 64), (0, 64), (0, 64)]), 1);
+    }
+
+    #[test]
+    fn the_denominator_is_the_items_own_max_stack() {
+        // 8/16 / 3 * 14 = 2.33, floor 2, plus one: a half stack of a max-16 item.
+        assert_eq!(comparator_fullness(&[(8, 16), (0, 64), (0, 64)]), 3);
+        // A max-1 item (a bucket) divides by min(64, 1) = 1, so a single one fills the whole
+        // slot unit, exactly as a stack of 64 of a max-64 item does.
+        assert_eq!(comparator_fullness(&[(1, 1), (0, 64), (0, 64)]), 5);
+    }
+
+    #[test]
+    fn only_modes_three_and_four_expose_the_signal() {
+        assert_eq!(gated_signal(5, 0, 0), 0); // ignored
+        assert_eq!(gated_signal(5, 1, 0), 0); // low
+        assert_eq!(gated_signal(5, 2, 0), 0); // high
+        assert_eq!(gated_signal(5, 3, 0), 5); // comparator
+        assert_eq!(gated_signal(5, 4, 2), 3); // comparator with subtract
+        assert_eq!(gated_signal(5, 4, 9), 0); // subtract clamps at zero
+        assert_eq!(gated_signal(5, 5, 0), 5); // an unknown mode is the plain path
+    }
+
+    #[test]
+    fn the_gate_clamps_to_the_pins_range() {
+        assert_eq!(gated_signal(20, 3, 0), 15);
+        assert_eq!(gated_signal(-3, 3, 0), 0);
     }
 }

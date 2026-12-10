@@ -25,13 +25,16 @@
 //! | `perform_command` (8) | [`Mod::run_mod_command`] → `support::run_command` (typed arguments) |
 
 pub mod runtime;
+pub mod screen;
 pub mod support;
 
 use mod_api::{
-    self, BlockEntityPart, BlockEntityTickEvent, BlockEntityTicksEvent, BlockPart, Flow, Hooks,
-    HostSide, RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent,
-    ServerHost,
+    self, BlockEntityPart, BlockEntityTickEvent, BlockEntityTicksEvent, BlockPart, ClientHost,
+    Flow, Hooks, HostSide, RegisterCommandsEvent, Registrar, RegistrationContext,
+    RunModCommandEvent, ServerHost,
 };
+
+use crate::screen::SettingsPress;
 
 /// The mod keeps no state of its own: a furnace's burn/cook state lives in its block entity's
 /// saved compound, and the upgrade queue is a `static` in `support`.
@@ -73,11 +76,59 @@ impl Hooks for Mod {
 }
 
 /// The Part the game asks about every tier furnace: it ticks on the server, each tick runs the
-/// pure smelting rules, and the `lit` state follows.
+/// pure smelting rules, the `lit` state follows, and the jar's settings-gated comparator answer is
+/// read from the strength the tick mirrors for this position.
 pub struct Furnace;
 
 #[mod_api::horizon_part]
-impl BlockPart for Furnace {}
+impl BlockPart for Furnace {
+    /// `BlockBehaviour.hasAnalogOutputSignal`: a furnace's container fullness is comparator-readable.
+    fn has_analog_output(
+        &self,
+        level: &dyn mod_api::LevelHost,
+        event: &mut mod_api::HasAnalogOutputEvent,
+    ) {
+        if support::is_furnace_state(level, event.state) {
+            event.output = true;
+        }
+    }
+
+    /// `BlockBehaviour.getAnalogOutputSignal`: the gated strength mirrored by the furnace's tick.
+    fn analog_output(
+        &self,
+        level: &dyn mod_api::LevelHost,
+        event: &mut mod_api::AnalogOutputEvent,
+    ) {
+        if support::is_furnace_state(level, event.state) {
+            event.output = support::signal_at(
+                event.dimension.key().id(),
+                [event.pos.x, event.pos.y, event.pos.z],
+            );
+        }
+    }
+
+    /// `BlockState.isSignalSource`: redstone wire beside a furnace may connect to it.
+    fn is_signal_source(
+        &self,
+        level: &dyn mod_api::LevelHost,
+        event: &mut mod_api::IsSignalSourceEvent,
+    ) {
+        if support::is_furnace_state(level, event.state) {
+            event.source = true;
+        }
+    }
+
+    /// `BlockState.getSignal`/`getDirectSignal`: the same gated strength the comparator reads, for
+    /// a redstone wire in any face (the jar's `getSignal` forwards to `getDirectSignal`).
+    fn block_signal(&self, level: &dyn mod_api::LevelHost, event: &mut mod_api::BlockSignalEvent) {
+        if support::is_furnace_state(level, event.state) {
+            event.signal = support::signal_at(
+                event.dimension.key().id(),
+                [event.pos.x, event.pos.y, event.pos.z],
+            );
+        }
+    }
+}
 
 #[mod_api::horizon_part]
 impl BlockEntityPart for Furnace {
@@ -91,5 +142,41 @@ impl BlockEntityPart for Furnace {
     /// the queue is only the fallback for a replacement that had no block entity yet.
     fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
         support::tick(host, event);
+    }
+
+    /// The client half of this slice: lay the settings panel over the three furnace slots. The
+    /// ledger row stays `machines`; this is the port's declared **client** extra half, using the
+    /// pin's stamped `screen`/`screen_draw`/`screen_click`/`menu_button` surfaces.
+    fn screen(
+        &self,
+        _host: &dyn mod_api::Host,
+        event: &mut mod_api::ScreenEvent<'_>,
+    ) -> Option<mod_api::Screen> {
+        support::is_furnace_block(event.block).then(crate::screen::settings_layout)
+    }
+
+    /// Draw the five redstone-mode controls and the subtract pair over the engine's panel.
+    fn screen_draw(&self, host: &dyn ClientHost, event: &mut mod_api::ScreenDrawEvent<'_>) {
+        if support::is_furnace_block(event.block) {
+            crate::screen::draw(host, event);
+        }
+    }
+
+    /// A press over no slot becomes a menu button id, sent to the server as an upstream settings
+    /// packet would be.
+    fn screen_click(
+        &self,
+        _host: &dyn ClientHost,
+        event: &mut mod_api::ScreenClickEvent<'_>,
+    ) -> Option<i32> {
+        if !support::is_furnace_block(event.block) {
+            return None;
+        }
+        crate::screen::button_at(event.at).map(SettingsPress::id)
+    }
+
+    /// The server half: write the saved mode/subtract and re-publish the redstone strength.
+    fn menu_button(&self, host: &mut dyn ServerHost, event: &mut mod_api::MenuButtonEvent<'_>) {
+        support::settings_button(host, event);
     }
 }

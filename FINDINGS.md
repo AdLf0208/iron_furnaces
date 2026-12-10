@@ -49,7 +49,7 @@ spooky/xmas cosmetics are deferred.
 | can smelt | input non-empty, recipe present, result non-empty, output empty or same item + components with room up to `min(maxStack, 64)` | same |
 | fuel | `EventHooks.getItemBurnTime` (vanilla burn time), crafting remainder (a lava bucket → empty bucket) | `Providers::burn_time` + crafting remainder |
 | lit | `lit = furnaceBurnTime > 0`; light emission 14 when lit | `lit` via `native_set_block_property`; template light 13 (deviation) |
-| comparator | container fullness over slots 0/1/2 (settings-gated) | the container path's comparator |
+| comparator | container fullness over slots 0/1/2 (settings-gated) | 0.2.4: the jar's formula and mode gate, mirrored from the furnace tick and read by the pin's `analog_output`/`block_signal` hooks (see below) |
 | break | drops contents + stored-recipe XP | contents drop (container path); XP deferred |
 | upgrade | `ItemUpgrade(from, to)`: right-click on `from`, replace with `to` (keeping facing), drop/hand-over the contents, **copy burn/cook/settings/inventory** to the new block entity, consume 1 unless creative | our tiers: same, preserving items + burn/cook; vanilla-furnace source deferred |
 | upgrade chains | iron: furnace→iron; iron2: copper→iron; copper: furnace→copper; gold: iron→gold; gold2: silver→gold; diamond: gold→diamond; emerald: diamond→emerald; obsidian: emerald→obsidian; obsidian2: crystal→obsidian; crystal: diamond→crystal; netherite: obsidian→netherite | the 8 chain items whose both ends are in scope: iron, iron2, copper, gold, diamond, emerald, obsidian, obsidian2, crystal, netherite (10 items; gold2/silver are out of scope) |
@@ -70,6 +70,27 @@ spooky/xmas cosmetics are deferred.
 
 So the e2e's "faster tier smelts sooner" claim is exact: e.g. a 200-tick
 vanilla smelting recipe takes 160 ticks on iron and 5 on netherite.
+
+### Comparator signal (read at commit `41fde020`, tag 4.3.2, for the 0.2.4 slice)
+
+`blocks/furnaces/BlockIronFurnaceBase.java`:
+
+- `:305-343` `getComparatorInputOverride`: a furnace contributes slots `[0,1,2]`; the
+  generator (6) and factory (7..18, tier-gated) slots are out of our scope, so the formula
+  is the same on all eight tiers.
+- `:345-363` `getRedstoneSignalFromContainer`: `i` = number of non-empty slots;
+  `f = Σ count / min(container.getMaxStackSize(), item.getMaxStackSize())`;
+  `f /= 3`; `return floor(f * 14.0F) + (i > 0 ? 1 : 0)`. One full 64-stack reads 5,
+  three full read 15, a lone item reads 1, empty reads 0. A max-1 item (bucket)
+  divides by 1, so a single bucket is a full slot unit.
+- `:378-387` `calculateOutput`: `setting[8] == 4` → `max(fullness - setting[9], 0)`,
+  else `fullness`.
+- `:389-427` `getSignal`/`getDirectSignal`: mode `setting[8]` 0/1/2 → 0; every other
+  mode → `calculateOutput`. `util/FurnaceSettings.java:33-34` defaults both to 0.
+
+The port stores the two settings as `RedstoneMode`/`RedstoneSubtract` in the block
+entity's saved compound and mirrors the gated strength from its tick, because the pin's
+redstone hooks get a `&dyn LevelHost` that cannot resolve a block entity from a position.
 
 ## Data carried from the jar (no invented assets)
 
