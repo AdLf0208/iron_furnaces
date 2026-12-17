@@ -1398,3 +1398,1256 @@ needs no new hook: craft the silver furnace and `upgrade_allthemodium` in a real
 id/count and consumed ingredients, with a lone silver ingot as the differential. Gate first: grep
 the parent port and the SDK for `c:ingots/silver` / `allthemodium_ingots` — if neither exists,
 report `blocked(no-parent-surface)` rather than provisioning a fake member.
+
+## Evidence-only slice — parent-material recipes (2026-12-10)
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Brief: `var/migration/brief-slice-ironfurnaces-parent-materials.md`. Pin
+`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` + mixins `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`,
+game 26.3. Class `content`, tier `machines`. **No product code, recipe, tag or package change**:
+`ironfurnaces.hmod` stays **0.2.9**, 306,180 B, SHA-256
+`f1e841edbbf47428c7d5e52c23f7f786ec1b5efbcef82a1e678cc9df9842b9b5` (verified before and after;
+the new harness files under `tools/` are not packed — no `tools/` or `Cargo.lock` entry in the
+archive). This slice is evidence only, so there is no version bump and nothing new to publish.
+Report: `var/migration/slice-ironfurnaces-parent-materials.md`.
+
+### Gate first — per material, measured
+
+Full grep log: `../_shared/evidence/ironfurnaces/gate-parent-materials.log` (sections 1–13).
+Commands were `grep -rn`/`find` over the ironfurnaces recipes and tags, the pin SDK
+(`ports/_shared/sdk/11cd443/surface.json` + `api-source`), the named parent ports
+(`ports/mekanism`, `ports/modern_industrialization`), every other port's item/tag declarations,
+and the built `ports/allthemodium/allthemodium.hmod`. Verdicts:
+
+| Material | Member in any port? | Verdict |
+|---|---|---|
+| `c:ingots/silver` | **No.** No `tags/item/ingots/silver.json` under any port (only upstream clones in `ports/_shared/upstream/`); Mekanism ships lead/osmium/tin/uranium ingots only, MI ships dusts/coke only, occultism ships `silver_dust` under `c:dusts/silver` (not an ingot), silentgear's `azure_silver_ingot` is lang-only with no tag membership. SDK `surface.json`/`api-source`: 0 hits for `silver_ingot`/`ingots/silver`. | `blocked(no-parent-surface)` |
+| allthemodium | **Yes.** `ports/allthemodium` (content port, slice 1: the allthemodium metal set) registers `allthemodium:allthemodium_ingot` and `allthemodium:allthemodium_block`, with `data/c/tags/item/ingots/allthemodium.json` = `[allthemodium:allthemodium_ingot]` and `storage_blocks/allthemodium.json` = `[allthemodium:allthemodium_block]` in its built `.hmod`. Ironfurnaces' own `ironfurnaces:allthemodium_ingots`/`allthemodium_corners` tag files include `#c:ingots/allthemodium` / `#c:storage_blocks/allthemodium` as optional values, so they resolve when both packages are loaded. | tested (combined load, below) |
+| vibranium / unobtainium | **No.** No tag file and no item declaration in any port (grep §12 empty outside ironfurnaces itself); the allthemodium port's scope explicitly excludes them. | `blocked(no-parent-surface)` |
+
+The eleven skipped recipes split as: silver family 5 (`silver_furnace`, `silver_furnace2`,
+`upgrade_silver`, `upgrade_silver2`, `upgrade_gold2`) blocked, allthemodium 2 tested, vibranium 2 +
+unobtainium 2 blocked. Nothing was provisioned to fake a member.
+
+### Combined-load probe, then the craft leg
+
+Probe (`../_shared/evidence/ironfurnaces/probe-parent-load.log`, `EXIT:0`): the 0.2.9
+launcher-built game launched with `--dev-mod ports/allthemodium/allthemodium.hmod` (read-only;
+that package is an older-pin content build and ARR local-only — it is used here only as a test
+fixture in a local game, never edited or published). All four ids registered by give + inventory
+readback, and `give minecraft:silver_ingot` answered `{"error":"unknown item minecraft:silver_ingot"}`.
+
+The leg itself is `tools/e2e-parent-materials.sh` + `tools/craft_parent_check.py` (new harness
+files; the main `tools/e2e.sh`/`craft_check.py` are unchanged and still skip the eleven in the
+ironfurnaces-only game). Quoted from `../_shared/evidence/ironfurnaces/e2e-parent-materials.log`:
+
+```
+silver differential: give minecraft:silver_ingot -> {"error":"unknown item minecraft:silver_ingot"} count=0
+craft furnaces/allthemodium_furnace: grid={'allthemodium:allthemodium_block': 4, 'allthemodium:allthemodium_ingot': 4, 'ironfurnaces:netherite_furnace': 1} result={"count": 1, "item": "ironfurnaces:allthemodium_furnace", "slot": 200}
+  consumed furnaces/allthemodium_furnace: {'allthemodium:allthemodium_block': 0, 'allthemodium:allthemodium_ingot': 0, 'ironfurnaces:netherite_furnace': 0}, output=1
+craft upgrades/upgrade_allthemodium: grid={'allthemodium:allthemodium_block': 4, 'allthemodium:allthemodium_ingot': 4, 'minecraft:netherite_ingot': 1} result={"count": 1, "item": "ironfurnaces:upgrade_allthemodium", "slot": 200}
+  consumed upgrades/upgrade_allthemodium: {'allthemodium:allthemodium_block': 0, 'allthemodium:allthemodium_ingot': 0, 'minecraft:netherite_ingot': 0}, output=1
+one allthemodium ingot -> {"count": 9, "item": "allthemodium:allthemodium_nugget", "slot": 200}
+one stick -> null
+recipe PASS: 2/2 parent-surface recipes crafted with exact outputs and consumed inputs
+PASS: ... EXIT:0
+```
+
+Pattern and expected output are read from the recipes' own JSONs. Differentials: one lone
+allthemodium ingot gives no upgrade/furnace output (it matches the parent package's own 1→9 nugget
+recipe — the same trap `craft_check.py` documents for copper, and the reason the assertion is
+"no upgrade/furnace result", not "no result"); one lone stick matches nothing (`result=null`);
+and the silver give is refused as an unknown item. `SELFTEST=parent-materials` inverts the first
+expected output (`expected minecraft:stonex1`) and ends `FAIL` + `EXIT:1`
+(`e2e-parent-materials-selftest.log`), so the craft assertion can fail. No screenshot was taken
+in this leg (headless/offscreen harness, no visual claim made).
+
+### Ladder (every game step through `build-slot.sh`, `BUILD_LOCAL` unset, no bare cargo)
+
+| Step | Command | Result |
+|---|---|---|
+| gate | greps above | silver/vibranium/unobtainium: no member; allthemodium: member in `ports/allthemodium` (`gate-parent-materials.log`) |
+| probe | `build-slot.sh e2e -- tools/../evidence/ironfurnaces/probe-parent-load.sh` equivalent via the evidence script | `EXIT:0`; 4/4 ids register, silver give refused |
+| combined craft | `build-slot.sh e2e -- bash ports/ironfurnaces/tools/e2e-parent-materials.sh` | 2/2 crafts, exact outputs, ingredients consumed to zero; `PASS` + `EXIT:0` |
+| fail-capable | `SELFTEST=parent-materials` same leg | `FAIL: furnaces/allthemodium_furnace: expected minecraft:stonex1, got …allthemodium_furnace…` + `EXIT:1` |
+| 0.2.9 main leg re-run | `build-slot.sh run --step e2e -- bash ports/ironfurnaces/tools/e2e.sh` on the unchanged package | `recipe PASS: 21/32 … (11 skipped …)` + `PASS` + `EXIT:0` (`e2e-launcher-0.2.9-rerun.log`) |
+| package | `sha256sum ironfurnaces.hmod` before/after | unchanged `f1e841ed…9b5`, 306,180 B; no packed lock/tools |
+| gates | `check-slice.py ironfurnaces --strict`, `check-e2e-logs.py ironfurnaces --strict` | exit 0 / exit 0 (see report) |
+
+Caveat worth keeping: the combined leg loads a parent package built at an older pin. It loads
+and its tags resolve at `11cd443`, which is all this evidence claims; it does not make the
+allthemodium port a current-pin surface, and the ironfurnaces-only game still correctly skips
+all eleven. When/if a silver-providing port lands at this pin, the same combined-leg pattern
+applies to the silver five.
+
+### Coverage (updated)
+
+| Family | Result |
+|---|---|
+| silver / allthemodium / vibranium / unobtainium tiers: register, place, smelt, upgrade paths | tested in game (0.2.9 leg, unchanged) |
+| carried recipes, vanilla-material 21 | tested in game (0.2.9 leg re-run: 21/32, exact outputs and consumed inputs) |
+| allthemodium recipes (`allthemodium_furnace`, `upgrade_allthemodium`) | tested in game **with the parent package loaded** (`e2e-parent-materials.log`: 2/2 crafts, exact output id/count, ingredients consumed to zero, lone-ingot/stick differentials, `SELFTEST=parent-materials` inverts to `EXIT:1`); inert in the ironfurnaces-only game |
+| silver recipes (5) | `blocked(no-parent-surface)` — no `c:ingots/silver` member in any port or the pin SDK; `give minecraft:silver_ingot` refused as unknown item in the combined game |
+| vibranium / unobtainium recipes (4) | `blocked(no-parent-surface)` — no member anywhere (grep §12 empty) |
+| rainbow/million furnace | not ported (unchanged) |
+| augments, factory, generator, auto IO, XP | not ported (unchanged) |
+
+## Next slice
+Family: **the silver recipes once a silver surface exists** — the five rows above are the largest
+remaining blocked family (5 of the 9 still inert). Gap line: this section's coverage rows for
+silver. It fits the same `machines` shape and needs no new hook: re-run gate §1 (grep
+`c:ingots/silver` across ports + the pin SDK); the day a port registers a silver ingot under that
+tag (candidates by upstream content: a Modern Industrialization silver slice, an AllTheOres silver
+slice, or Silent's Gems' silver set — each needs its own gate first), load that package read-only
+beside the 0.2.9 game exactly as `tools/e2e-parent-materials.sh` does and craft `silver_furnace`
+(pattern `#G#`/`GXG`/`#G#`, `X=#c:furnaces/iron`) and `upgrade_silver2` in a real table, asserting
+the exact output id/count and consumed ingredients, with a lone gold ingot in the silver slots as
+the wrong-material differential (result must be `null`) and `SELFTEST=parent-materials` ending
+`EXIT:1`. If the gate still finds no member, report `blocked(no-parent-surface)` again with the
+fresh grep log — do not provision a fake silver item.
+
+## 0.2.10 — recut at pin 7ec3f5b (2026-12-15)
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+**Update** (dispatch-gate: OURS on main, publish an Update, never an Add). Gate first
+(`../_shared/evidence/ironfurnaces/gate-recut-7ec.log`): licence-gate exit 0
+(`Apache-2.0 ... dispatchable`), dispatch-gate exit 0 (`OURS on main ... publish an Update`),
+precheck exit 3 (`already ported-partial`, continue not scaffold). Merge state: no open
+`ironfurnaces` PR by AdLf0208 on horizon-mods; main entry head is 0.2.9
+(sha `f1e841ed…9b5`, owners `[AdLf0208]`, source `AdLf0208/iron_furnaces`), so 0.2.10 is
+unused. Author repo verified by `gh repo view AdLf0208/iron_furnaces` (exists, main).
+Manifest was 0.2.9 at `11cd4438…`; delivered sha re-measured `f1e841ed…9b5` (306,180 B).
+
+Recut by `repin-port.sh ironfurnaces --bump patch --apply`: horizon
+`11cd4438…` → `7ec3f5b46c2cd06bff377e8080bffef3e7edff19`, mixins unchanged `e59da909…`,
+version 0.2.9 → **0.2.10** (horizon-mod.toml + Cargo.toml). No product-code change was
+needed: the hosted ladder at the new pin is green on unchanged `src/` (49 tests).
+One harness-only fix, from run 49578992843's failure
+(`FAIL: the '+' press did not write subtract 3: ... mode=4 subtract=2` + `EXIT:1`): the
+0.2.7 reopen leg presses mode-4 then `+` back-to-back in one panel; on the hosted
+software renderer the second click-at can land before repaint. `tools/e2e.sh` now
+re-presses `+` only while the server's parsed reply still shows subtract=2 (max 3);
+the assertion is unchanged. The identical `+` click in the 0.2.6 leg worked in the
+same failed run, so this is click delivery, not a product regression.
+
+Hosted (Tier G primary, `gh-slice.sh`, `ROUTE_DECISION backend=github kind=full`,
+GH core 86%, Circle remaining 29859/30000): run **49581060569** success on
+`test/github-actions-ironfurnaces` @ `e909537…`, released launcher 0.2.110 direct
+(`native-7ec3f5b-… built`, native-build `EXIT:0` guessed from log line). Ladder logs:
+unit `49 passed; 0 failed` `EXIT:0`, clippy 0 warnings `EXIT:0`, fmt `EXIT:0`,
+package-build `EXIT:0`. Headline e2e: `PASS: two tiers smelted ...` + `EXIT:0`
+(incl. recipes `21/32`, 11 parent-material skipped by name; comparator 0/5/3/0/5;
+settings buttons 0/0/0/5/5 then 2/3; reopen wire 2 vs default 0; silver 140 /
+unobtainium instant; pixel leg lit=4 reopened, lit=0 default). Inverted SELFTEST leg:
+`✓ Inverted SELFTEST leg` with `FAIL: expected 'output=none' in 'ironfurnaces netherite ...'`
++ `EXIT:1`. First attempt 49578992843 failure kept in evidence (above).
+
+Screenshots: exported `e2e-shots` artifact mirrored to `shots-49581060569/`; read-open
+verdict: reopened panel button 4 yellow-lit `sub=3` (sha256 `21c81caf…d461`) and default
+panel button 0 yellow-lit `sub=0` (sha256 `70dbde76…559`), both agree with the parsed
+pixel assertions; PNGs then deleted locally (hashes retained here and in gate log).
+
+Notes-tail family, gated per part (this slice's Next-slice gate, audit-closed):
+silver recipes (5) — a member now exists in the MI source tree
+(`modern_industrialization:silver_ingot` under `c:ingots/silver`), but only inside MI's
+native package at retired pin `11cd443…`, which is not a content fixture loadable into
+this 7ec3f5b game and recutting MI is outside this slice's ownership:
+`blocked(no-parent-surface-at-pin)`. Allthemodium recipes (2): tested previously in the
+combined-load evidence slice (parent content package at an older pin). Vibranium /
+unobtainium recipes (4): no member in any port or the pin SDK:
+`blocked(no-parent-surface)`. No fake member was provisioned.
+
+Package: `ironfurnaces.hmod` **306,212 B**, SHA-256
+`70be75df9b5fe6127931f0af81de1520cd9fa29b042c38c9156c7b3dba03c032`, 517 entries, no packed
+`Cargo.lock`; `cargo horizon-mod check` and `fits --build 7ec3f5b…` green. Gates on final
+bytes: `check-slice.py --strict` ok, `check-e2e-logs.py --strict` both forms ok
+(13/13 and 18/18), `verify-sdk-package.py` 1/1, `check-skills.py --notes --strict` PASS.
+Not published by this job (orchestrator publishes after this report).
+
+### Coverage (updated)
+
+| Family | Result |
+|---|---|
+| headline legs at pin 7ec3f5b (smelt tiers, upgrades, comparator/GUI, recipes 21/32, pixel highlight) | tested hosted run 49581060569 (`PASS`/`EXIT:0`, SELFTEST `EXIT:1`) |
+| silver recipes (5) | `blocked(no-parent-surface-at-pin)` — MI silver member exists only in its native 11cd443 package |
+| vibranium / unobtainium recipes (4) | `blocked(no-parent-surface)` — no member anywhere |
+| allthemodium recipes (2) | tested previously (combined-load evidence slice), inert without parent package |
+
+## Next slice
+Family: **the silver recipes once Modern Industrialization is recut at the current pin** —
+gap line: the `blocked(no-parent-surface-at-pin)` row above. It fits the same `machines`
+shape with no new hook: once MI ships a current-pin package, build one game carrying both
+native packages (launcher native-build with both mods, not a `--dev-mod` content fixture)
+and craft `silver_furnace` and `upgrade_silver2` in a real table through
+`tools/craft_check.py`, asserting exact output id/count and consumed ingredients, with a
+lone gold ingot in the silver slots as the wrong-material differential (`result=null`) and
+`SELFTEST=parent-materials` ending `EXIT:1`. Gate first: confirm MI's delivered package
+names the current pin and `data/c/tags/item/ingots/silver.json` is inside it; if MI is
+still at a retired pin, report `blocked(no-parent-surface-at-pin)` again — do not
+provision a fake silver item.
+
+## Evidence-only re-gate — silver recipes vs Modern Industrialization pin (2026-12-15)
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/none (evidence only, no Rust change)
+
+Brief: `var/migration/brief-slice-ironfurnaces-silver.md` (conditional). Gate log:
+`../_shared/evidence/ironfurnaces/gate-silver-20261215.log`. **No product, recipe, tag or
+package change**: `ironfurnaces.hmod` stays **0.2.10**, 306,212 B, SHA-256
+`70be75df9b5fe6127931f0af81de1520cd9fa29b042c38c9156c7b3dba03c032` (re-measured unchanged
+in the gate log); 0.2.10 is live as manual PR #2358 (`Update ironfurnaces 0.2.10`, open;
+main head still 0.2.9) — not duplicated here. No version bump (0.2.11 not used), no silver
+item provisioned, MI port read-only throughout (the brief's `ports/modernindustrialization`
+path does not exist; the port is `ports/modern_industrialization`).
+
+### Gate measurement (MI is the authority)
+
+| Source | Measured |
+|---|---|
+| MI manifest `ports/modern_industrialization/horizon-mod.toml` | version `0.2.28`, `horizon = "11cd4438f756aa5ed1fb90802dfde0cf7a9e38be"` |
+| MI delivered `modern_industrialization.hmod` | 774,428 B, SHA-256 `d8061a7e2fad7c9d718adaed0089d6d07ad51a25f6b58d791e6b86421ffe1740`; inside its `horizon-mod.toml`: version `0.2.28`, horizon `11cd4438…` (same retired pin) |
+| `c:ingots/silver` in MI package | present: `data/c/tags/item/ingots/silver.json` = `[modern_industrialization:silver_ingot]`, plus the item declaration/model/texture — but inside the retired-pin native package only |
+
+So the member exists exactly as the 0.2.10 section recorded, and still only at pin
+`11cd443…`: it cannot be loaded into this `7ec3f5b` game as a current-pin surface, and
+recutting MI is outside this slice's ownership. Verdict, dated 2026-12-15:
+silver recipes (5) `blocked(no-parent-surface-at-pin)` — unchanged. The five recipes
+(`furnaces/silver_furnace` `#G#`/`GXG`/`#G#` with `#=#c:ingots/silver`; `silver_furnace2`;
+`upgrade_silver`; `upgrade_silver2`; `upgrade_gold2` with `X=#c:ingots/silver`) are cited
+in full in the gate log. Vibranium/unobtainium (4) stay `blocked(no-parent-surface)`;
+allthemodium (2) stays tested-by-combined-load previously, inert without its parent package.
+
+### Proof standing (bytes unchanged, no new hosted run)
+
+Because the package bytes are identical to the 0.2.10 recut, its hosted evidence stands
+per leg: run 49581060569 ladder (49 unit tests, clippy/fmt EXIT:0, released-launcher
+native-build EXIT:0), default e2e `PASS` + `EXIT:0` (21/32 recipes, comparator/GUI,
+reopen wire 2 vs 0, pixel highlight lit=4/lit=0 with vision verdict + hashes in the
+0.2.10 section), inverted SELFTEST `EXIT:1`. A new hosted run on identical bytes would
+prove nothing new, so none was dispatched; `gh-slice.sh` route was not invoked. Local/
+remote fallback legs: none needed and none used (both kept as fallback-only; stubs not
+invoked). Artefact cleanup: nothing created this slice (gate log + this section only);
+prior slice's deletions stand (shots PNGs 758 KB, `target/` ~1.2 MB); no
+`~/.cache/horizon-e2e/7ec3f5b/ironfurnaces` exists to delete.
+
+### Coverage (unchanged rows, re-dated)
+
+| Family | Result |
+|---|---|
+| silver recipes (5) | `blocked(no-parent-surface-at-pin)` — re-gated 2026-12-15: MI 0.2.28 still names `11cd443…` in manifest and package |
+| vibranium / unobtainium recipes (4) | `blocked(no-parent-surface)` (unchanged) |
+| allthemodium recipes (2) | tested previously (combined-load evidence slice), inert without parent package |
+
+## Next slice
+Family: **the silver recipes once Modern Industrialization is recut at the current pin** —
+gap line: the `blocked(no-parent-surface-at-pin)` row above, re-dated 2026-12-15. It fits
+the same `machines` shape and needs no new hook: re-run this gate (MI manifest horizon +
+`data/c/tags/item/ingots/silver.json` inside its delivered package); the day MI names
+`7ec3f5b46c…` (or a later campaign pin), build one game carrying both native packages and
+craft `silver_furnace` and `upgrade_silver2` in a real table through
+`tools/craft_check.py`, asserting exact output id/count and consumed ingredients, with a
+lone gold ingot in the silver slots as the wrong-material differential (`result=null`)
+and `SELFTEST=parent-materials` ending `EXIT:1`, headline legs green in the same hosted
+run, bump only then (verify the next version unused against registry main / open PR
+#2358's successor state). If MI still names a retired pin, report
+`blocked(no-parent-surface-at-pin)` again — do not provision a fake silver item.
+
+## 0.2.11 — silver recipes craft with MI at the current pin (2026-12-15)
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+**Update** (0.2.11 verified unused: registry main head 0.2.9, open PR #2358 carries 0.2.10;
+not duplicated). Gate log: `../_shared/evidence/ironfurnaces/gate-silvercraft-20261215.log`.
+MI re-measured from its built package (read-only input, never edited): manifest and
+in-package `horizon-mod.toml` both version `0.2.29`, horizon
+`7ec3f5b46c2cd06bff377e8080bffef3e7edff19`; delivered `modern_industrialization.hmod`
+774,456 B, SHA-256 `2530dfa37b6644d863615bb98bd3630db0998a420ba04695ced5b81c53e302ec`
+(1,882 entries; a concurrent MI slice advanced the port to 0.2.30 at the same pin
+during this slice — re-measured after: 786,345 B, sha `77b9b9fe…`, same
+`c:ingots/silver` tag and item; this slice's staging copies and verdicts used the
+0.2.29 bytes named here); inside it `data/c/tags/item/ingots/silver.json` =
+`[modern_industrialization:silver_ingot]` with the item declaration present; vibranium /
+unobtainium hits 0. The five ironfurnaces silver recipes re-verified from the
+2026-12-15 gate cites (unchanged files).
+
+### Both-packages route (mechanism, stated honestly)
+
+The hosted template builds one mod (`native-build "$PWD"` in the author repo), so it
+cannot load MI beside ironfurnaces. The launcher's `native-build [FOLDER]` accepts "a mod
+folder … or a folder of them": the licensed local both-mod leg therefore staged both port
+trees (ironfurnaces + read-only MI) under one folder and ran one released-launcher
+0.2.110 `native-build` — log: `Compiling ironfurnaces (1 of 2)`,
+`Compiling modern_industrialization (2 of 2)`, one selected game carrying both mods'
+`horizon-native-mods/` trees. Headline legs were re-proven hosted on the same final
+bytes (run 49595322676, below); the craft leg is the local both-mod leg. Local/remote
+fallback wording otherwise stands (stubs not invoked; no other local leg used).
+
+### Red then green
+
+Red (ironfurnaces-only game, same harness, `e2e-silver-red.log`):
+`give modern_industrialization:silver_ingot -> count 0` +
+`FAIL: item did not register: modern_industrialization:silver_ingot` + `EXIT:1`.
+Green (both-packages game, `e2e-silver-both-0211.log`, on 0.2.11 bytes):
+
+```
+silver parent-surface: give modern_industrialization:silver_ingot -> {"given":1,"ok":true} count=1
+craft furnaces/silver_furnace: grid={'modern_industrialization:silver_ingot': 4, 'minecraft:glass': 4, 'ironfurnaces:iron_furnace': 1} result={"count": 1, "item": "ironfurnaces:silver_furnace", "slot": 200}
+  consumed furnaces/silver_furnace: {'modern_industrialization:silver_ingot': 0, 'minecraft:glass': 0, 'ironfurnaces:iron_furnace': 0}, output=1
+craft upgrades/upgrade_silver2: grid={'modern_industrialization:silver_ingot': 4, 'minecraft:glass': 4, 'minecraft:iron_ingot': 1} result={"count": 1, "item": "ironfurnaces:upgrade_silver2", "slot": 200}
+  consumed upgrades/upgrade_silver2: {'modern_industrialization:silver_ingot': 0, 'minecraft:glass': 0, 'minecraft:iron_ingot': 0}, output=1
+one gold ingot -> {"count": 9, "item": "minecraft:gold_nugget", "slot": 200}
+one stick -> null
+recipe PASS: 2/2 silver parent-surface recipes crafted ...
+PASS: silver_furnace and upgrade_silver2 crafted in a real table in the both-packages game ...
+EXIT:0
+```
+
+The lone-gold differential reads vanilla's nugget recipe (9 nuggets), not null — the
+same trap as lone copper — so the assertion is "no silver output" with the observed
+result quoted. `SELFTEST=parent-materials` inverts the first output:
+`FAIL: furnaces/silver_furnace: expected minecraft:stonex1, got {…silver_furnace…}` +
+`EXIT:1` (`e2e-silver-selftest-0211.log`). Allthemodium (2) was not re-run here (its
+parent content package is unchanged; the combined-load verdict stands).
+
+### Hosted headline (same final bytes)
+
+Run **49595322676** success (`ROUTE_DECISION backend=github kind=full`, GH core 98%,
+Circle 29631/30000): unit `49 passed; 0 failed` EXIT:0 (baseline intact), clippy/fmt/
+native-build/package EXIT:0, default e2e `PASS` + `EXIT:0`, inverted SELFTEST `EXIT:1`.
+Exported shots read-opened: reopened panel button 4 yellow-lit `sub=3`
+(sha256 `47fa0548…5a29`), default panel button 0 yellow-lit `sub=0`
+(sha256 `02dfcc7b…c26d`), agreeing with parsed `lit='4'`/`lit='0'`; PNGs deleted
+locally after the verdict.
+
+Package: `ironfurnaces.hmod` **306,212 B**, SHA-256
+`39060f2600b94695177a220851093550bdba26ac4319c92b5d14e91dd71fad98`, 517 entries, no packed
+`Cargo.lock`; check/fits green. Gates: check-slice strict ok, check-e2e-logs both forms
+ok (18/18, 20/20), verify-sdk-package 1/1. Not published by this job.
+
+### Coverage (updated)
+
+| Family | Result |
+|---|---|
+| silver recipes `silver_furnace`, `upgrade_silver2` | tested in both-packages game (exact outputs/consumed; lone gold → nuggets observed, no silver output; `SELFTEST=parent-materials` EXIT:1) |
+| silver recipes `silver_furnace2`, `upgrade_silver`, `upgrade_gold2` | carried, same `#c:ingots/silver` surface now present; not individually crafted this slice (minimal subset per brief) |
+| vibranium / unobtainium recipes (4) | `blocked(no-parent-surface)` — 0 hits in MI 0.2.29 package |
+| allthemodium recipes (2) | tested previously (combined-load evidence slice) |
+| headline legs at 0.2.11 | tested hosted run 49595322676 |
+
+## Next slice
+Family: **the remaining three silver recipes in the both-packages game** — gap line:
+the `silver_furnace2`/`upgrade_silver`/`upgrade_gold2` row above. Same both-mod route
+(folder-of-them native-build, MI read-only): extend `tools/craft_silver_check.py` to
+`furnaces/silver_furnace2` (copper furnace + 8 silver), `upgrades/upgrade_silver`
+(cobblestone tool-materials + copper ingot + 6 silver) and `upgrades/upgrade_gold2`
+(gold ingot + silver + gold block), asserting exact output id/count and consumed
+ingredients for each, with the lone-gold and lone-stick differentials retained and
+`SELFTEST=parent-materials` ending `EXIT:1`; headline legs green hosted on the same
+bytes. No product change is expected — this is evidence completion for carried recipes
+whose parent surface now exists; if any of the three fails to craft, record the exact
+observed result and keep that row blocked with the reason.
+
+## 0.2.12 — the remaining three silver recipes in the both-packages game (2026-12-15)
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+**Update** (0.2.12 verified unused: registry main head 0.2.9; open PR #2358 retitled
+`Update ironfurnaces 0.2.11` — not duplicated). Gate log:
+`../_shared/evidence/ironfurnaces/gate-silver3-20261215.log`. MI re-measured from its
+built 0.2.30 package (read-only; slice11 gated 0.2.29 precedent recorded there):
+manifest + in-package version `0.2.30`, horizon `7ec3f5b46c…`, 786,345 B, SHA-256
+`77b9b9fed7f66951566826e856f6e164c13a7617840f05a5f51d2d5d4fa2b77f`;
+`c:ingots/silver` = `[modern_industrialization:silver_ingot]`. The three recipe grids
+re-verified from their JSONs; `#c:furnaces/copper` member is `ironfurnaces:copper_furnace`.
+
+Route re-verified: hosted template is one-mod-only, so the licensed local both-mod
+folder-of-them leg (slice11 form) staged current MI bytes beside ironfurnaces and ran
+one released-launcher 0.2.110 `native-build` (`Compiling ironfurnaces (1 of 2)` /
+`Compiling modern_industrialization (2 of 2)`). No silver provisioned by the harness
+beyond giving MI's own ingot; MI tree read-only.
+
+Red (ironfurnaces-only game, extended harness, `e2e-silver3-red.log`):
+`give modern_industrialization:silver_ingot -> count 0` + `FAIL` + `EXIT:1`.
+Green (both-packages game on 0.2.12 bytes, `e2e-silver3-both-0212.log`):
+
+```
+craft furnaces/silver_furnace2: grid={'modern_industrialization:silver_ingot': 8, 'ironfurnaces:copper_furnace': 1} result={"count": 1, "item": "ironfurnaces:silver_furnace", "slot": 200}
+  consumed furnaces/silver_furnace2: {'modern_industrialization:silver_ingot': 0, 'ironfurnaces:copper_furnace': 0}, output=1
+craft upgrades/upgrade_silver: grid={'modern_industrialization:silver_ingot': 7, 'minecraft:cobblestone': 1, 'minecraft:copper_ingot': 1} result={"count": 1, "item": "ironfurnaces:upgrade_silver", "slot": 200}
+  consumed upgrades/upgrade_silver: {'modern_industrialization:silver_ingot': 0, 'minecraft:cobblestone': 0, 'minecraft:copper_ingot': 0}, output=1
+craft upgrades/upgrade_gold2: grid={'minecraft:gold_ingot': 7, 'modern_industrialization:silver_ingot': 1, 'minecraft:gold_block': 1} result={"count": 1, "item": "ironfurnaces:upgrade_gold2", "slot": 200}
+  consumed upgrades/upgrade_gold2: {'minecraft:gold_ingot': 0, 'modern_industrialization:silver_ingot': 0, 'minecraft:gold_block': 0}, output=1
+one gold ingot -> {"count": 9, "item": "minecraft:gold_nugget", "slot": 200}
+one stick -> null
+recipe PASS: 5/5 silver parent-surface recipes crafted with exact outputs and consumed inputs ...
+PASS: silver_furnace, upgrade_silver2, silver_furnace2, upgrade_silver and upgrade_gold2 crafted ...
+EXIT:0
+```
+
+`silver_furnace` + `upgrade_silver2` re-crafted in the same run (5/5 total).
+`SELFTEST=parent-materials` inverts the first output → `FAIL` + `EXIT:1`
+(`e2e-silver3-selftest-0212.log`). Hosted headline on the same final bytes: run
+**49601717663** success (`ROUTE_DECISION backend=github kind=full`): 49 unit tests
+EXIT:0, default e2e `PASS` + `EXIT:0`, SELFTEST `EXIT:1`; exported shots read-opened
+(button 4/`sub=3` sha `5b994c31…fb6`, button 0/`sub=0` sha `215f0cc9…7ea7`, agreeing
+with parsed), PNGs deleted locally. Package built twice, `cmp` identical, deployed at
+root: **306,212 B**, SHA-256 `d867e45ff8a19dc04802e89a7bcefb7003cca75a6ebe46099d7d13b6e07bf4af`;
+check/fits green. Gates: check-slice ok, check-e2e-logs both forms ok,
+verify-sdk-package 1/1, check-skills PASS. Not published by this job.
+
+### Coverage (updated)
+
+| Family | Result |
+|---|---|
+| silver recipes (5): `silver_furnace`, `upgrade_silver2`, `silver_furnace2`, `upgrade_silver`, `upgrade_gold2` | tested in both-packages game (exact outputs/consumed each; lone gold → nuggets observed, no silver output; `SELFTEST=parent-materials` EXIT:1) — silver family complete |
+| vibranium / unobtainium recipes (4) | `blocked(no-parent-surface)` — 0 hits in MI 0.2.30 |
+| allthemodium recipes (2) | tested previously (combined-load evidence slice) |
+| headline legs at 0.2.12 | tested hosted run 49601717663 |
+
+## Next slice
+Family: **the allthemodium two recipes re-verified in a three-package game** — gap line:
+the allthemodium row above (proven only against the older-pin content package in the
+evidence slice). Route: folder-of-them staging with ironfurnaces + MI (current pin,
+re-measured) + the allthemodium content package loaded read-only beside the built game
+(`--dev-mod` form proven for that content package), craft `allthemodium_furnace` and
+`upgrade_allthemodium` via `tools/craft_parent_check.py` (exact outputs/consumed,
+lone-ingot no-upgrade-output differential, `PARENT_SELFTEST=1` inverting to `EXIT:1`),
+headline hosted green on the same bytes; bump only if the package changes. If the
+allthemodium content package will not load at the current pin, record
+`blocked(parent-package-pin)` for that row with the observed launch error — do not
+re-cut the allthemodium port from this slice (read-only input only).
+
+## 0.2.13 — allthemodium two recipes re-verified in the three-package game (2026-12-15)
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+**Update** (0.2.13 verified unused: registry main head 0.2.9; open PR #2358 retitled
+`Update ironfurnaces 0.2.12` — not duplicated). Gate log:
+`../_shared/evidence/ironfurnaces/gate-allthemodium-20261215.log`. Package-pin
+measurements (both parents read-only, never edited, allthemodium never re-cut here):
+MI at gate `0.2.31`, horizon `7ec3f5b46c…`, 801,243 B, SHA-256
+`dcb97aeef2313a5fb6e0f93e03d74819f625a6702e4e0d4a32d156c521d24de0`,
+`c:ingots/silver` present. Allthemodium content package: `allthemodium.hmod`
+20,823 B, SHA-256 `8845604bfc4be269cf58d3d1e02696b3281174d38353933c795a05bd8f196dee`,
+63 entries, content-only (`api = "0.2"`, no `[native]`/pin field, version
+`1.21.1-3.2.1`); item/tag declarations for `allthemodium_ingot`/`allthemodium_block`
+present. The two recipe grids re-verified from their JSONs (4 ingots + 4 blocks +
+netherite furnace / netherite ingot).
+
+Route: hosted template is one-mod-only; the licensed local three-package leg (slice11/12
+form) built ironfurnaces+MI by folder-of-them `native-build` and launched with the
+allthemodium content package read-only via `--dev-mod`. The content package loads at
+this pin (green below; no `blocked(parent-package-pin)`).
+
+Red (same both-mod game, `THREE_NO_PARENT=1`, `e2e-three-red.log`):
+`give allthemodium:allthemodium_ingot -> count 0` + `FAIL` + `EXIT:1`.
+Green (three-package game, 0.2.13 bytes, `e2e-three-both-0213.log`):
+
+```
+craft furnaces/allthemodium_furnace: grid={'allthemodium:allthemodium_block': 4, 'allthemodium:allthemodium_ingot': 4, 'ironfurnaces:netherite_furnace': 1} result={"count": 1, "item": "ironfurnaces:allthemodium_furnace", "slot": 200}
+  consumed furnaces/allthemodium_furnace: {'allthemodium:allthemodium_block': 0, 'allthemodium:allthemodium_ingot': 0, 'ironfurnaces:netherite_furnace': 0}, output=1
+craft upgrades/upgrade_allthemodium: grid={'allthemodium:allthemodium_block': 4, 'allthemodium:allthemodium_ingot': 4, 'minecraft:netherite_ingot': 1} result={"count": 1, "item": "ironfurnaces:upgrade_allthemodium", "slot": 200}
+  consumed upgrades/upgrade_allthemodium: {'allthemodium:allthemodium_block': 0, 'allthemodium:allthemodium_ingot': 0, 'minecraft:netherite_ingot': 0}, output=1
+one allthemodium ingot -> {"count": 9, "item": "allthemodium:allthemodium_nugget", "slot": 200}
+one stick -> null
+recipe PASS: 2/2 parent-surface recipes crafted with exact outputs and consumed inputs ...
+```
+
+Silver regression in the same launch: 5/5 silver recipes re-crafted exact (log tail).
+`PARENT_SELFTEST=1` inverts the first output → `FAIL` + `EXIT:1`
+(`e2e-three-selftest-0213.log`). Hosted headline on the same final bytes: run
+**49608705815** success (`ROUTE_DECISION backend=github kind=full`): 49 unit tests
+EXIT:0, default e2e `PASS` + `EXIT:0`, SELFTEST `EXIT:1`; exported shots read-opened
+(button 4/`sub=3` sha `1f5c744b…8cc5`, button 0/`sub=0` sha `4d5d7acb…8108`, agreeing
+with parsed), PNGs deleted locally. Package built twice, `cmp` identical, deployed at
+root: **306,212 B**, SHA-256 `4f870e4e4495e7e1971f1d0b2a4ccc5f7dd8ad32b5924abb07e446b978e269b0`;
+check/fits green. Gates: check-slice ok, check-e2e-logs both forms ok,
+verify-sdk-package 1/1, check-skills PASS. Not published by this job.
+
+### Coverage (updated)
+
+| Family | Result |
+|---|---|
+| allthemodium recipes (2) | tested in three-package game at pin 7ec3f5b (exact outputs/consumed; lone ingot → nuggets observed, no upgrade/furnace output; `PARENT_SELFTEST=1` EXIT:1) |
+| silver recipes (5) | tested (0.2.11/0.2.12) + re-crafted as regression in the same three-package run |
+| vibranium / unobtainium recipes (4) | `blocked(no-parent-surface)` — still no member in any current package |
+| headline legs at 0.2.13 | tested hosted run 49608705815 |
+
+## Next slice
+Family: **augments / factory / generator gate** — the last declared `not ported` rows in
+this port's gap list (notes.md §Gaps 2). Gate first, per part, before any implementation:
+grep the current pin SDK surface (`ports/_shared/sdk/7ec3f5b/surface.json`) and the jar
+inventory for each family's required surface (augment slots/effects on the furnace block
+entity, factory multi-slot block entity + menu, generator FE buffer + energy capability,
+auto-IO hopper/pipe interaction, XP collection hook). For each part report
+implementable (named stamped symbol + in-game assertion in the brief) or
+`blocked(<symbol>)` with the grep evidence; a stopped gate naming the gaps is a complete
+result. Do not provision fake items or register inert blocks for features the pin cannot
+express. The silver/allthemodium recipe families are complete; vibranium/unobtainium
+stay `blocked(no-parent-surface)` until a parent port ships those ingots at the then
+current pin (re-gate then, exactly as silver was).
+
+## 0.2.14 — XP collection: smelt experience saved, awarded on take, dropped on break (2026-12-16)
+
+Skills: superpowers/using-superpowers, writing-plans, verification-before-completion; BeautifulRust/rust-best-practices
+
+Brief: `var/migration/brief-slice-ironfurnaces-topup.md`. **Update** (dispatch-gate: OURS on main, publish an Update, never an Add). Pin unchanged: `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, game 26.3, launcher 0.2.110. Class `content`, tier `machines` (ledger authority); this is the machines shape's own block-entity half, no re-tier. Report: `var/migration/slice-ironfurnaces-topup.md`.
+
+### Gate first
+
+Log: `../_shared/evidence/ironfurnaces/gate-augments-factory-generator-20261216.log`.
+
+- **Scoped goal:** the notes tail `## Next slice` quoted verbatim in the log — the augments / factory / generator gate, with the parts it names: augment slots/effects, factory multi-slot block entity + menu, generator FE buffer + energy capability, auto-IO hopper/pipe interaction, XP collection hook.
+- **Gates:** `licence-gate.py ironfurnaces` → `Apache-2.0 status=ported-partial -> dispatchable`, exit 0; `dispatch-gate.py ironfurnaces` → `OURS on main ... publish an Update, never an Add`, exit 0.
+- **No recut:** the manifest was already `0.2.13` at `7ec3f5b46c…` (the campaign pin, not a retired one); delivered package re-measured **306,212 B**, SHA-256 `4f870e4e4495e7e1971f1d0b2a4ccc5f7dd8ad32b5924abb07e446b978e269b0`, exactly the 0.2.13 record.
+- **Merge state:** PR **#2358** `Update ironfurnaces 0.2.13` is **MERGED** (2026-12-15T20:25Z); the `main` entry's head version is **0.2.13**, owners `[AdLf0208]`; no open ironfurnaces PR. **0.2.14 is unused.** Author repo: `AdLf0208/iron_furnaces` (PUBLIC, default `main`).
+
+Per part, measured in the gate log:
+
+| Part | Pin surface cited | Verdict |
+|---|---|---|
+| augments | `ModContainer { slots: usize, … }` (`horizon-mod-vocab/src/item/containers.rs:209-215`), `menu_part` (`parts/menus.rs:35`), `LevelRef::recipe_for(recipe_type, inputs)` (`mod_api_generated_host.rs:1942`), stamped `screen`/`screen_draw`/`screen_click`/`menu_button` | implementable |
+| factory | the same multi-slot container + own menu JSON + screen hooks; upstream `FACTORY_INPUT = 7..12`, `factoryCookTime[6]` (`BlockIronFurnaceTileBase.java:84,91`) | implementable |
+| generator | `Registrar::block_energy` (`parts/default_capabilities.rs:46`), `ModEnergyBuffer` (`containers.rs:233`), `block_entity_capability` (`parts/block_entities.rs`), `register_recipe_type` (`parts/crafting_recipes.rs:4`), `recipe_for`, `fn:move_energy` | implementable |
+| auto IO | `hook:prepare_hopper_transfer` `e30aa449…`, `hook:hopper_inventory_search` `e30aa449…`, `hook:hopper_pickup_item` `236965df…`; container `faces`/`inputs`/`outputs` | implementable |
+| XP | `RecipeMatch.experience: f32` (`item/crafting.rs:226-234`), `hook:menu_slot_take` `09b8d3d5…`, `LevelRef::award_experience` (`mod_api_generated_host.rs:2969`), `hook:exp_drop` `114bbd30…` | implementable |
+
+The **minimal complete subset carried is XP**: it is the smallest family with a fail-capable parsed assertion, and it needs no new menu, item or block. Augments, factory, generator and auto IO stay gated for their own slices (each needs a new menu/GUI or energy surface first); nothing inert was provisioned.
+
+### What changed
+
+Upstream: a completed smelt counts its recipe (`setRecipeUsed`, `BlockIronFurnaceTileBase.java:2081-2085`); taking the result awards the stored recipes' experience at the player (`SlotIronFurnace.java:67` -> `unlockRecipes` -> `splitAndSpawnExperience`, `:2095-2128`); breaking the furnace awards it at the furnace (`BlockIronFurnaceBase.java:296`).
+
+This port: the saved key `Experience` holds **hundredths of a point** (an integer, so a 0.7 smelt's fraction survives a save), accumulated from the matched recipe's `experience` on every completed smelt. When the result slot is empty (the output was taken, or a hopper pulled it) the tick releases whole points with `LevelRef::award_experience` at the furnace and keeps the fraction; a broken furnace answers the same stored points through the `exp_drop` Block-part hook. `/ironfurnaces info` now ends `xp=<points>.<hundredths>`. Pure rules `experience_hundredths`, `xp_after_smelt`, `xp_split`, `xp_release`, `xp_text` are unit-tested in `src/support.rs`.
+
+**Measured trap:** the global `menu_slot_take` hook does **not** reach the mod for the integrated player's take in this build (run 49774068003: the take emptied the result slot but left `xp=1.00` stored). The tick observes the emptied slot instead, which also covers a hopper pull. A creative break also drops no experience at the pin (`crates/horizon-client/src/game.rs:4542` wraps the drop path in `if !creative`), so the break leg is a survival break (run 49777769462 failed on exactly that before the fix).
+
+### Red then green
+
+Red (local snippet run; the rest of the ladder is hosted): `sdk-test-red-0.2.14.log` — **49 passed, 3 failed**, each `not yet implemented: 0.2.14: …` from the `todo!()` stubs, so the 49-test baseline was intact.
+Green: `sdk-test-0.2.14.log` and the hosted `unit.log` — **53 passed, 0 failed** (49 + 4 new).
+
+### In-game assertion (quoted from the hosted run 49779658178, mirrored `e2e-human.log`)
+
+```
+== XP: a take from the result slot awards the stored experience ==
+  info(28,64,-8) after the take: ironfurnaces iron 28 64 -8 burn=847/1280 cook=0/160 input=none fuel=none output=none xp=0.00
+  xp points after the take: 1
+...
+== XP: breaking a furnace drops what it still stores ==
+  info(32,64,-8): ironfurnaces netherite 32 64 -8 burn=27/40 cook=0/5 input=none fuel=none output=minecraft:diamond:1 xp=1.00
+  xp points before the break: 1
+  experience orbs still loose after the break: 0; xp points 1 -> 2
+```
+
+Diamond ore is exactly 1.0 experience, so both deltas are exact: the take read `xp=0.00` and the player's points rose by 1; the survival break of a furnace holding `xp=1.00` raised them by another point.
+
+### Fail-capability
+
+The assertion failed for real before it passed, twice: run **49774068003** `FAIL: the take awarded 0 points, want 1` (the take hook never reached the mod), and run **49777769462** `FAIL: the broken furnace dropped 0 points, want 1` (creative break). `SELFTEST=xp` additionally inverts the take's expected point delta for a manual leg; the hosted inverted leg is `SELFTEST=1` (the netherite output assertion), which ended `EXIT:1` as required:
+`FAIL: expected 'output=none' in 'ironfurnaces netherite 4 64 -8 burn=29/40 cook=0/5 input=none fuel=none output=minecraft:iron_ingot:1 xp=0.70'`.
+
+### Ladder (hosted, `gh-slice.sh`, run 49779658178)
+
+| Step | Result |
+|---|---|
+| route | `ROUTE_DECISION backend=github kind=full` (Circle token suspended -> GH probe) |
+| unit | `test result: ok. 53 passed; 0 failed` `EXIT:0` |
+| clippy / fmt | `EXIT:0` / `EXIT:0` |
+| package build | `EXIT:0` |
+| native-build | `native-7ec3f5b-aaecd7ea1ffb built and selected for its instance.` `EXIT:0` |
+| default e2e | `PASS: …` + `EXIT:0` |
+| inverted SELFTEST | `FAIL: …` + `EXIT:1` |
+
+Screenshots: `e2e-shots-49779658178` mirrored to `../_shared/evidence/ironfurnaces/shots-49779658178/`; parsed pixel lines were `active=ffd25a lit=4 samples=…4:ffd25a` (reopened panel) and `active=ffd25a lit=0 samples=0:ffd25a,…` (default panel). Frames opened through the read tool, sha256 `919c05f1…c639` (default-panel) and `681e65d8…73a0` (reopened-panel) recorded in `shots-manifest.txt`, then the PNGs were deleted locally. No new visual claim is made by this slice: its XP assertions are parsed, not pixel.
+
+### Package
+
+Built twice with `rm -f Cargo.lock && cargo horizon-mod build`, `cmp` identical, deployed at the port root:
+**`ironfurnaces.hmod` 308,422 B, SHA-256 `c7f3ff7af9145589086b3a2e34f3956d70e1df4ad7d088540c75cb4a0f5c8da7`, 517 entries, no packed `Cargo.lock`.**
+`cargo horizon-mod check`: `ironfurnaces 0.2.14 (native-mod, format native-1/7ec3f5b46c…/e59da909…)` `EXIT:0`; `fits --build 7ec3f5b46c…`: `7ec3f5b  made for` `EXIT:0`.
+Gates on the final bytes: `check-slice.py --strict` ok, `check-e2e-logs.py --strict` both forms ok, `verify-sdk-package.py` 1/1, `check-skills.py --notes --strict` PASS. Not published by this job (the orchestrator publishes).
+
+### Coverage (updated)
+
+| Family | Result |
+|---|---|
+| XP: stored from a smelt, `xp=` readout, kept fraction | tested hosted (`xp=1.00` before, `xp=0.00` after the take) |
+| XP: awarded on result take | tested hosted (player points 0 -> 1, exact for a 1.0 recipe) |
+| XP: dropped on break | tested hosted (survival break of `xp=1.00`, points 1 -> 2) |
+| augments (slots + effects) | gate: implementable, not carried this slice |
+| factory (multi-slot block entity + menu) | gate: implementable, not carried this slice |
+| generator (FE buffer + energy capability) | gate: implementable, not carried this slice |
+| auto IO (hopper/pipe) | gate: implementable, not carried this slice |
+| vibranium / unobtainium recipes (4) | `blocked(no-parent-surface)` (unchanged) |
+
+## Next slice
+Family: **augments: the three augment slots and one proven effect** - gap line: the gate's `augments … implementable` row above (and §Gaps 2). It fits the same `machines` shape: declare the six carried augment items from the jar's own models/recipes, widen the container and menu to the jar's slots 3-5, and read one effect in the tick (the speed augment's cook-time halving) with the jar's `ItemAugmentSpeed` semantics. In-game assertion: an iron furnace with a speed augment in its green slot finishes a raw-iron smelt in half the ticks of the same furnace without it (parsed `cook=` progress at a fixed tick, the no-augment furnace as the differential), `SELFTEST=augments` inverting it to `EXIT:1`; headline hosted green on the same bytes. Gate first: `SlotIronFurnaceAugment{Red,Green,Blue}` acceptance per colour and the augment recipe JSONs at the carried version.
+
+## 0.2.15 - Augments: the six items, the colour slots and the speed augment's halved cook (2026-12-17)
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Brief: `var/migration/brief-slice-ironfurnaces-topup.md`. **Update** route (dispatch-gate: OURS on main, publish an Update, never an Add). Pin unchanged: `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, game 26.3, launcher 0.2.110. Class `content`, tier `machines` (ledger authority): the container, the menu and the tick are that shape's own block-entity half.
+
+### Gate first
+
+Log: `../_shared/evidence/ironfurnaces/gate-augments-20261216.log`.
+
+- Scoped goal: the then-notes tail `## Next slice` (the augments row), quoted verbatim in the log.
+- `licence-gate.py ironfurnaces` -> `Apache-2.0 status=ported-partial -> dispatchable` (exit 0);
+  `dispatch-gate.py ironfurnaces` -> `OURS on main (status=ported-partial): publish an Update, never an Add` (exit 0);
+  `precheck-mod.py` exit 3 (`already ported-partial: continue, do not scaffold`).
+- Merge state (checked before any PR action): PR **#2539** `Update ironfurnaces 0.2.14` **MERGED** 2026-12-16T11:38:17Z; no open ironfurnaces PR; the `main` entry's head version is **0.2.14**, owners `["AdLf0208"]`, source `AdLf0208/iron_furnaces`; author repo PUBLIC, default `main`. **0.2.15 is unused.**
+- Per part: augment slots + per-colour acceptance **implementable** (`menu_slot_rules`, `ModContainer.slots`), speed effect **implementable** (the tick reads the GREEN slot), augment items/recipes **carryable** (jar data; `c:stones` / `c:dusts/redstone` declared from `minecraft:stone` / `minecraft:redstone`). No `blocked(<symbol>)`.
+
+### What changed
+
+Upstream (`BlockIronFurnaceTileBase.java:80-82,240-258`, `SlotIronFurnaceAugment{Red,Green,Blue}`): three augment slots after input/fuel/output, one item per slot and only its colour family, and `getCookTime()` halving the scaled cook time while `ItemAugmentSpeed` sits in GREEN (the fuel burn divides with it too).
+
+This port:
+- the six augment items declared (`data/ironfurnaces/horizon/item/augment_*.json`, the `minecraft:stick` template), their six shaped recipes, the convention tags they need and their creative-tab entries; the models and textures were already carried;
+- the container is six slots (0 input, 1 fuel, 2 output, 3 red, 4 green, 5 blue): faces still reach 0-2 only, inputs 0/1, outputs 2, and the menu JSON is `{"slots": 6, "data_slots": 6, "results": [2]}`;
+- `menu_slot_rules` on the furnace's own menu type: an augment slot takes only its colour family, one item (`augment_rule`, unit-tested for all six items and a non-augment);
+- the tick reads the GREEN slot: `cook_total` halves the cook time after the recipe scaling (at least one tick) and the burn follows it;
+- the tier upgrade carries all six slots; `/ironfurnaces info` prints `red=` `green=` `blue=`.
+
+### Red then green
+
+Green: the hosted ladder, **55 passed, 0 failed** (the 0.2.14 baseline 53 plus `the_speed_augment_halves_the_cook_time_and_the_fuel_it_burns` and `the_augment_slots_take_their_own_colour_only_and_one_item`), fmt and clippy `-D warnings` EXIT:0.
+Red: not preserved - the slice ran across a provider respawn and only green unit logs survived it; the in-game differential below is the fail-capable proof on the final bytes.
+
+### In-game assertion (hosted run 49934195911, mirrored `e2e-human.log`)
+
+```
+  info(8,64,-6): ironfurnaces iron 8 64 -6 burn=0/0 cook=0/0 input=none fuel=none output=none red=none green=ironfurnaces:augment_speed:1 blue=none xp=0.00
+  info(8,64,-6): ... red=none green=ironfurnaces:augment_speed:1 blue=none ...
+  info(8,64,-6): ... red=ironfurnaces:augment_blasting:1 green=ironfurnaces:augment_speed:1 blue=none ...
+  info(8,64,-6): ... red=ironfurnaces:augment_blasting:1 green=ironfurnaces:augment_speed:1 blue=ironfurnaces:augment_factory:1 ...
+  cook totals with/without the speed augment: 80 / 160 (want 80 / 160)
+  augmented: ironfurnaces iron 8 64 -6 burn=528/640 cook=0/80 input=none fuel=none output=minecraft:iron_ingot:1 red=ironfurnaces:augment_blasting:1 green=ironfurnaces:augment_speed:1 blue=ironfurnaces:augment_factory:1 xp=0.70
+  plain:     ironfurnaces iron 12 64 -6 burn=1161/1280 cook=120/160 input=minecraft:raw_iron:1 fuel=none output=none red=none green=none blue=none xp=0.00
+```
+
+A stack of two speed augments left exactly one in the green slot (`getMaxStackSize()` = 1), the red slot refused the green one and took a blasting one, and the blue slot took a factory one - all through the real menu with `ctl click-slot`.
+
+### Fail-capability
+
+- The differential: the plain iron furnace was still cooking (`cook=120/160`, no output) when the augmented one had finished at 80 ticks; a missing speed effect would read `160` and fail the parsed assertion.
+- `SELFTEST=augments` (hosted leg, EXIT:1): `FAIL: SELFTEST augments: the flipped assertion passed, so it proves nothing` - the inverted demand ("the augmented furnace still cooks") is false because it finished. Both branches of that leg exit 1, so the leg re-confirms the finish rather than distinguishing a broken effect; the 80-vs-160 differential is the real fail-capable check.
+- `SELFTEST=1` (the netherite assertion inverted, EXIT:1): `FAIL: expected 'output=none' in 'ironfurnaces netherite 4 64 -8 ... output=minecraft:iron_ingot:1 ... xp=0.70'`.
+
+### Ladder (hosted, run 49934195911 on branch f4bfcce)
+
+| Step | Result |
+|---|---|
+| unit | `test result: ok. 55 passed; 0 failed` EXIT:0 |
+| fmt / clippy | EXIT:0 / EXIT:0 |
+| package build | EXIT:0 |
+| native-build | `native-7ec3f5b-bf3b709653e4 built and selected for its instance.` EXIT:0 |
+| default e2e | `PASS: ...` + EXIT:0 |
+| inverted SELFTEST=1 | EXIT:1 |
+| inverted SELFTEST=augments | EXIT:1 |
+
+Earlier hosted attempts failed only in the harness, and were fixed here: the menu leg still demanded three furnace slots (run 49891309109), the augment row stood on the End exit portal whose win screen refuses every interact (runs 49906328198, 49912476339), and the pocket fill of a y=64 GUI open cleared the y=100 screenshot furnace (run 49923206414).
+
+Visual: screenshots read-open 2 frame(s), sha256 f7bcbb2df6b31e79947beedfe267ea947445606827334392e67d6a9975149b43 1ea3f393900c49d0546abfa12ceda57f53d0ba8dec26879ad576cb1957015a7b, verdict recorded, PNGs deleted
+CI: backend=github (ROUTE_DECISION backend=github kind=full, GH core 89%); single backend: no other backend tried
+
+The frames agree with the parsed pixel lines: the reopened panel lights only button 4 (`4:ffd25a`, the rest grey) and the fresh default panel lights only button 0 (`0:ffd25a`); the three augment wells are drawn in the left column. Hashes are in `shots-manifest.txt` and `../_shared/evidence/SCREENSHOT-HASHES.txt`; the PNGs were deleted locally after the verdict.
+
+### Package
+
+`ironfurnaces.hmod` **315,176 B**, SHA-256 `ead5a77ae3e5be3bbbcc665ffa110f28dce71d3e68ada60528074a70d22dca75`, 531 entries, no packed `Cargo.lock`. Two independent builds were byte-identical (`/tmp/opencode/ironfurnaces-build1.hmod` and `target/horizon-mod/ironfurnaces.hmod`) and `cmp` against the deployed file is empty. Not published by this job (the orchestrator publishes).
+
+### Coverage (updated)
+
+| Family | Result |
+|---|---|
+| augment items (6) | tested: all six crafted in the real table with exact outputs (27/38 recipes); speed, blasting and factory placed through the menu |
+| augment recipes (6) | tested (shaped, exact output, ingredients consumed) |
+| green slot | tested: took speed; a stack of two left exactly one item (max stack 1) |
+| red slot | tested: refused speed, took blasting |
+| blue slot | tested: took factory |
+| speed effect | tested: cook total 80 against a plain 160, finished while the plain furnace still cooked |
+| fuel / blasting / smoking / factory / generator effects | gate: implementable, not carried (each needs its own slice) |
+| factory / generator / auto IO | gate: implementable, not carried (see the gate table) |
+| vibranium / unobtainium recipes (4) | `blocked(no-parent-surface)` (unchanged) |
+
+## Next slice
+
+Family: **auto IO** - the gate's `auto IO ... implementable` row (and §Gaps 2): the hopper/pipe interaction through `prepare_hopper_transfer`, `hopper_inventory_search` and `hopper_pickup_item` plus the container's `faces`/`inputs`/`outputs`. It needs no new menu, item or energy surface, so it fits the `machines` shape as-is. In-game assertion: a hopper above the furnace pushes raw iron into the input slot and a hopper below pulls the finished ingot out, each read from `/ironfurnaces info` (`input=`, `output=`), with the same hoppers on a plain chest as the control; a `SELFTEST=hopper` leg inverting the pull. Gate first: the three hook ids at the current pin, and that an augment in slots 3-5 is never pulled by automation (`faces` reach 0-2 only).
+
+## 0.2.16 - Auto IO: the jar's per-face automation access, proved with hoppers (2026-12-17)
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Brief: `var/migration/brief-slice-ironfurnaces-topup.md`. **Update** route (dispatch-gate: OURS on main, publish an Update, never an Add). Pin unchanged: `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, game 26.3, launcher 0.2.110. Class `content`, tier `machines` (ledger authority): the container/capability is that shape's own block-entity half; no re-tier, no client half added.
+
+### Gate first
+
+Log: `../_shared/evidence/ironfurnaces/gate-hopper-20261217.log`.
+
+- Scoped goal: the then-notes tail `## Next slice` (the auto IO row), quoted verbatim in the log.
+- `licence-gate.py ironfurnaces` -> `Apache-2.0  status=ported-partial -> dispatchable` (exit 0); `dispatch-gate.py ironfurnaces` -> `OURS on main (status=ported-partial): publish an Update, never an Add` (exit 0); `precheck-mod.py` exit 3 (`already ported-partial: continue, do not scaffold`).
+- Merge state (checked before any PR action): PR **#2704** `Update ironfurnaces 0.2.15` is **OPEN**, not merged; the `main` entry's head version is **0.2.14**, owners `["AdLf0208"]`, source `AdLf0208/iron_furnaces` (PUBLIC, default `main`). **0.2.16 is unused.**
+- Delivered package re-measured before the slice: `ironfurnaces.hmod` **315,176 B**, SHA-256 `ead5a77ae3e5be3bbbcc665ffa110f28dce71d3e68ada60528074a70d22dca75` (the 0.2.15 record).
+- Per part, measured in the gate log: the three hopper hooks are stamped at the pin (`hook:prepare_hopper_transfer` `e30aa449…`, `hook:hopper_inventory_search` `e30aa449…`, `hook:hopper_pickup_item` `236965df…`); `ModContainer` (`af9ca6ca…`) carries `faces`/`inputs`/`outputs`; `hook:can_place_item` (`af3ca663…`) is stamped but its generated method takes **no Host** -> `blocked(no-host-in-can-place-item)` for the jar's `hasRecipe`/`isItemFuel` admission; no per-item extraction hook exists -> `blocked(no-per-item-extraction-rule)` for the jar's bucket-out-of-fuel rule. The face map itself has no blocked symbol.
+
+### What changed
+
+Upstream: `placeConfig()` (`BlockIronFurnaceTileBase.java:2150-2161`, called on placement at `BlockIronFurnaceBase.java:102` and on upgrade at `ItemUpgrade.java:92`) gives DOWN the output face (mode 2), UP the input+fuel face (mode 1) and the four sides the fuel face (mode 4); `DirectionUtil.getId` is DOWN=0, UP=1, N=2, S=3, W=4, E=5; `IgetSlotsForFace` (`:1926-1955`) maps the modes to `{2}`, `{0,1}`, `{1}` and never lists an augment slot; `IisItemValidForSlot` (`:1988-2017`) refuses OUTPUT and 3/4/5 for insertion.
+
+This port: `support::container()` faces are the jar's map - down `[OUTPUT]`, up `[INPUT, FUEL]`, north/south/west/east `[FUEL]` - with `inputs` `[INPUT, FUEL]` and `outputs` `[OUTPUT]` unchanged. No face, input or output names a slot above 2, so an augment can never be pulled or inserted by automation; the player's own six-slot menu is unaffected. The per-face reconfiguration (the jar's six face modes and the autoInput/autoOutput buttons) is not carried: it needs the face settings GUI.
+
+### Red then green
+
+Red, hosted (run **49942699884**, conclusion failure): `support::tests::the_container_faces_are_the_jars_worldly_container_defaults ... FAILED`, `assertion left == right failed: down: the output face  left: [0, 1, 2]  right: [2]`, `test result: FAILED. 55 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out` + `EXIT:101`. The same run's e2e job passed on the old harness (the baseline is intact). Green, hosted (run **49947465331**): `test result: ok. 56 passed; 0 failed` (`unit.log`), fmt/clippy/package/native-build `EXIT:0`.
+
+### In-game assertion (quoted from the hosted run 49947465331, mirrored `e2e-human.log`)
+
+```
+  info(20,64,-10): ironfurnaces iron 20 64 -10 burn=0/0 cook=0/0 input=none fuel=none output=none red=none green=none blue=none xp=0.00
+  info(20,64,-10): ironfurnaces iron 20 64 -10 burn=0/0 cook=0/160 input=minecraft:raw_iron:1 fuel=none output=none red=none green=none blue=none xp=0.00
+  after the hopper's coal: ironfurnaces iron 20 64 -10 burn=1265/1280 cook=16/160 input=minecraft:raw_iron:1 fuel=none output=none red=none green=none blue=none xp=0.00
+  before the bottom hopper: ironfurnaces iron 20 64 -10 burn=1077/1280 cook=0/160 input=none fuel=none output=minecraft:iron_ingot:1 red=none green=none blue=none xp=0.70
+  after the bottom hopper: ironfurnaces iron 20 64 -10 burn=1042/1280 cook=0/160 input=none fuel=none output=none red=none green=none blue=none xp=0.70; bottom chest: minecraft:iron_ingot:1
+  augment furnace after the pull: ironfurnaces iron 16 64 -10 burn=0/0 cook=0/0 input=minecraft:diamond:1 fuel=minecraft:coal:1 output=none red=ironfurnaces:augment_speed:1 green=ironfurnaces:augment_blasting:1 blue=ironfurnaces:augment_factory:1 xp=0.00; chest: minecraft:iron_ingot:1
+  control hopper (plain chests): bottom chest 'minecraft:diamond:1', top chest ''
+```
+
+What it proves: the hopper above pushed raw iron into slot 0 and coal into slot 1 (the UP face reaches both; the furnace lit on the hopper's coal - `burn=1265/1280`, so the fuel slot is already empty when read); the finished ingot appeared in slot 2 and the hopper below moved it into its chest (the DOWN face reaches the output). An augment in each of slots 3-5 survived the pull, and the same tower between plain chests moved its diamond, so the furnace legs test the furnace's face map and not a dead rig. The first hosted attempt (run 49944845639) failed in this leg on a wrong expectation, not the product: `FAIL: expected 'fuel=minecraft:coal:1' in '... burn=1264/1280 cook=17/160 ... fuel=none ...'` - the coal had been consumed to light the furnace; the assertion now reads the burn. The harness also had to place the pulling hopper after filling slots 3-5 (a first-empty-slot write would otherwise race the pull).
+
+### Fail-capability
+
+The workflow's inverted leg (`SELFTEST=1`) ended `EXIT:1`: `FAIL: expected 'output=none' in 'ironfurnaces netherite 4 64 -8 burn=28/40 cook=0/5 input=none fuel=none output=minecraft:iron_ingot:1 red=none green=none blue=none xp=0.70'`. `tools/e2e.sh` also implements `SELFTEST=hopper` (it inverts the bottom hopper's pull), but the hosted inverted leg is fixed to `SELFTEST=1` by the branch workflow, and this slice does not hand-push workflow edits to the branch, so that leg is recorded as implemented-not-dispatched rather than claimed.
+
+### Ladder (hosted, `gh-slice.sh`; runs 49942699884 red, 49947465331 green)
+
+| Step | Result |
+|---|---|
+| route | `ROUTE_DECISION backend=github kind=full` (GH core 84%) |
+| red unit | 55 passed, 1 failed, `EXIT:101` (run 49942699884) |
+| unit | `test result: ok. 56 passed; 0 failed` `EXIT:0` |
+| fmt / clippy | `EXIT:0` / `EXIT:0` |
+| package build | `EXIT:0` |
+| native-build | `native-7ec3f5b-4630ed82d07c built and selected for its instance.` `EXIT:0` |
+| default e2e | `PASS: …` + `EXIT:0` |
+| inverted SELFTEST=1 | `EXIT:1` |
+
+Visual: screenshots read-open 2 frame(s), sha256 fa1ffde5d44ea66364199bbcc806c9e5d9c8068f90450c0ec5fa00dc3fbc573a c8ed125e65149f1501dcca3c4a2a444dd54188419ee64ecee117ba4df23e8388, verdict recorded, PNGs deleted
+CI: backend=github (ROUTE_DECISION backend=github kind=full, GH core 84%); single backend: no other backend tried
+
+The two frames are the run's exported panel captures: each shows the furnace settings panel open with the three augment wells on the left and the button row; the reopened panel lights the mode-4 button yellow while the fresh default panel lights mode 0. That agrees with the parsed pixel lines (`active=ffd25a lit=4` / `lit=0`). Hashes are in `shots-manifest.txt` and `../_shared/evidence/SCREENSHOT-HASHES.txt`; the PNGs were deleted after the verdict.
+
+### Package
+
+`ironfurnaces.hmod` **315,941 B**, SHA-256 `6a941530d01cef2bc3edf476de618f3c828dfd09cc1f430eb3360e68038e71e0`, 531 entries, no packed `Cargo.lock`. Built twice with `rm -f Cargo.lock && cargo horizon-mod build`, `cmp` identical, deployed at the port root. `cargo horizon-mod check`: `ironfurnaces 0.2.16 (native-mod, format native-1/7ec3f5b46c…/e59da909…)` `EXIT:0`; `fits --build 7ec3f5b46c…`: `7ec3f5b  made for` `EXIT:0`. Not published by this job (the orchestrator publishes).
+
+### Coverage (updated)
+
+| Family (jar) | Result |
+|---|---|
+| hopper push into input + fuel (UP face) | tested hosted (`input=minecraft:raw_iron:1`, then `burn=1265/1280`) |
+| hopper pull from the output (DOWN face) | tested hosted (`output=minecraft:iron_ingot:1` -> `output=none`, bottom chest `minecraft:iron_ingot:1`) |
+| augment slots 3-5 never reached by automation | tested hosted (all three augments survived the pull; no face/input/output lists 3-5) |
+| hopper rig control (plain chests) | tested hosted (diamond moved from the top chest to the bottom one) |
+| per-item admission (`IisItemValidForSlot`: input needs a recipe, fuel needs a fuel) | `blocked(no-host-in-can-place-item)` - the pin's `can_place_item` event carries no Host, so no recipe or burn-time read |
+| bucket extraction from the fuel slot (`IcanExtractItem` mode 4) | `blocked(no-per-item-extraction-rule)` - `outputs` is per slot, not per item |
+| per-face settings modes 0-4 and the autoInput/autoOutput toggles | not ported (need the face settings GUI; the port keeps the jar's placement defaults) |
+| factory / generator augment modes | not ported (their gate rows stand) |
+
+## Next slice
+
+Family: **the red-slot recipe-type augments (blasting and smoking)** - gap line: the 0.2.15 coverage row "fuel / blasting / smoking / factory / generator effects | gate: implementable, not carried". The jar switches `recipeType` to BLASTING/SMOKING while `ItemAugmentBlasting`/`ItemAugmentSmoking` sits in the red slot (`BlockIronFurnaceTileBase.java:222-235`), so the input matches that recipe family and the cook time follows it. It fits the same `machines` shape (no new menu, item or energy surface) and its assertion is concrete: an iron furnace with the blasting augment smelts raw iron on the pin's blasting recipe (100-tick base -> cook total 80) while a plain furnace reads 160 on the same input, the parsed `cook=` totals and the finished output taken through the existing menu, `SELFTEST=augment-blasting` inverting the total. Gate first: `minecraft:blasting`/`minecraft:smoking` recipes exist at the pin and `LevelRef::recipe_for` resolves them for a furnace's input (the same call the tick already makes for `minecraft:smelting`).
+
+## 0.2.17 - The red augment's cooking recipe family: blasting and smoking (2026-12-17)
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Brief: `var/migration/brief-slice-ironfurnaces-topup.md` (rewritten for this slice; the file's previous body was the finished 0.2.16 auto-IO brief). **Update** route (dispatch-gate: OURS on main, publish an Update, never an Add). Pin unchanged: `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, game 26.3, launcher 0.2.110. Class `content`, tier `machines` (ledger authority): the tick's recipe lookup is that shape's own block-entity half. Report: `var/migration/slice-ironfurnaces-topup.md`.
+
+### Gate first
+
+Log: `../_shared/evidence/ironfurnaces/gate-recipe-types-20261217.log`.
+
+- Scoped goal: the then-notes tail `## Next slice` (the red-slot recipe-type row), quoted verbatim in the log.
+- `licence-gate.py ironfurnaces` -> `Apache-2.0  status=ported-partial -> dispatchable` (exit 0);
+  `dispatch-gate.py ironfurnaces` -> `OURS on main (status=ported-partial): publish an Update, never an Add` (exit 0);
+  `precheck-mod.py` exit 3 (`already ported-partial: continue, do not scaffold`).
+- Merge state (checked before any PR action): PR **#2704** `Update ironfurnaces 0.2.16` is **OPEN** (not merged; it carries 0.2.15 and 0.2.16); the `main` entry's head version is **0.2.14**, owners `["AdLf0208"]`, source `AdLf0208/iron_furnaces` (PUBLIC, default `main`). **0.2.17 is unused.**
+- Delivered package re-measured before the slice: `ironfurnaces.hmod` **316,001 B**, SHA-256 `ef00a6bb34bf2623b478374cf3682ffeb4067451584e7e073f3297f56e5b13f5` (the 0.2.16 bytes appended to #2704).
+- Pin surface: `LevelRef::recipe_for(host, recipe_type, inputs)` (`mod_api_generated_host.rs:1942`) is documented to cover "smelting, **blasting**, **smoking**, campfire_cooking, stonecutting and smithing, including data-pack recipes of those types"; `RecipeInput::Single(ItemStack)`; `RecipeMatch.processing_time`. No `blocked(<symbol>)`.
+- **Measured correction to the goal's premise:** every cooking recipe in the 26.3 data is 200 ticks (25 blasting, 9 smoking, 25 smelting files all carry `"cookingtime": 200`; the pin's own `prepare_block_craft_tests.rs:39-46` and `native_recipes.rs:981` agree). So switching the family changes **which recipe matches**, not the cook duration - the brief's "100-tick base -> cook total 80" is a 1.21.1 fact, not a 26.3 one. The assertion is family selection (positive and negative matching), and the totals are read from `/ironfurnaces info`, never asserted as 80.
+
+### What changed
+
+Upstream: `checkRecipeType()` (`BlockIronFurnaceTileBase.java:220-237`), called every server tick at `:844` and `:1029`, reads `AUGMENT_RED` and switches `recipeType` to `RecipeType.BLASTING` for `ItemAugmentBlasting`, `SMOKING` for `ItemAugmentSmoking`, and back to `SMELTING` for anything else; `hasRecipe` (`:177-192`) and `getRecipeNonCached` (`:194-208`) both dispatch on it.
+
+This port:
+- `src/runtime.rs`: `Cooking { Smelting, Blasting, Smoking }` with `recipe_id()` and `cooking(red_slot)` - the pure family rule, unit-tested.
+- `src/support.rs`: the tick reads the RED slot's item id and `cooking_recipe()` looks the input up in that family through the same `LevelRef::recipe_for` call (one `OnceLock` table of the three `Identifier`s). The matched recipe's `processing_time`, output and experience are the ones used from then on, so the cook total, fuel scaling and stored XP all follow the selected family.
+
+### Red then green
+
+Red, hosted (run **49961195012**, conclusion failure): `unit.log` -> `test result: FAILED. 56 passed; 1 failed; 0 ignored` with `runtime::tests::the_red_augment_selects_the_cooking_recipe_family ... assertion left == right failed: left: Smelting, right: Blasting` + `EXIT:101`; and the same run's `e2e-human.log` failed in game on the new assertion: `FAIL: the blasting-augmented furnace cooked stone, so it still matched smelting: ironfurnaces iron 0 64 -6 burn=1258/1280 cook=23/160 input=minecraft:stone:1 ... red=ironfurnaces:augment_blasting:1 ...` + `EXIT:1`. The red bytes are kept as `unit-red-0.2.17.log` and `e2e-red-0.2.17.log`. (A first red attempt, run 49957147963, went red at `fmt` before `cargo test` - a real red but not the test's; the formatted red was re-pushed.)
+Green, hosted (run **49978376872**, conclusion success): `test result: ok. 57 passed; 0 failed` (`unit.log`), fmt/clippy `EXIT:0`, package build `EXIT:0`, native-build `EXIT:0`.
+
+### In-game assertion (quoted from the hosted run 49978376872, mirrored `e2e-0.2.17.log`)
+
+```
+  blasting furnace on stone: ironfurnaces iron 0 64 -6 burn=0/0 cook=0/0 input=minecraft:stone:1 fuel=minecraft:coal:1 output=minecraft:smooth_stone:1 red=ironfurnaces:augment_blasting:1 green=none blue=none xp=0.00
+  plain furnace on stone: ironfurnaces iron 20 64 -6 burn=1260/1280 cook=21/160 input=minecraft:stone:1 fuel=none output=none red=none green=none blue=none xp=0.00
+  smoking furnace on beef: ironfurnaces iron 4 64 -6 burn=1100/1280 cook=0/160 input=none fuel=none output=minecraft:cooked_beef:1 red=ironfurnaces:augment_smoking:1 green=none blue=none xp=0.35
+  smoking furnace on raw iron: ironfurnaces iron 4 64 -6 burn=1070/1280 cook=0/160 input=minecraft:raw_iron:1 fuel=minecraft:coal:1 output=minecraft:cooked_beef:1 red=ironfurnaces:augment_smoking:1 green=none blue=none xp=0.35
+  blasting matched no stone recipe while plain smelting did; smoking cooked beef and refused raw iron
+```
+
+What it proves: with a blasting augment in RED, stone (a smelting-only input) matched nothing - `cook=0/0`, the coal stayed in the fuel slot and the seeded smooth stone stayed in the output - while the plain furnace started the same stone (`cook=21/160`, burning). With a smoking augment in RED, beef cooked on the smoking recipe (`output=minecraft:cooked_beef:1`, `xp=0.35`) and raw iron (no smoking recipe) left `cook=0/160` with its input and coal intact. The 0.2.15 speed leg still reads `cook totals with/without the speed augment: 80 / 160 (want 80 / 160)` - at 26.3 the blasting augment in RED does not change that total, because the blasting recipe is 200 ticks like smelting.
+
+### Fail-capability
+
+`SELFTEST=1` now routes to this slice's inversion (`SELFTEST=augment-blasting` is the named form; the old netherite inversion is `SELFTEST=netherite`). The hosted inverted leg ended `FAIL: SELFTEST augment-blasting: the inverted demand (stone cooks under blasting) is false because the switch works; the leg fails as required (selftest, must fail)` + `EXIT:1`. The inversion is deliberately discriminating: if the switch regressed to smelting, the inverted demand would hold and the leg exits **0**, turning the hosted inverted job red instead of accepting a broken product. The default leg's plain-furnace differential is the other control.
+
+### Ladder (hosted, `gh-slice.sh`; runs 49961195012 red, 49978376872 green)
+
+| Step | Result |
+|---|---|
+| route | `ROUTE_DECISION backend=github kind=full` (GH core 93%) |
+| red unit | 56 passed, 1 failed, `EXIT:101` (run 49961195012) |
+| red in game | `FAIL: the blasting-augmented furnace cooked stone, so it still matched smelting` `EXIT:1` (same run) |
+| unit | `test result: ok. 57 passed; 0 failed` `EXIT:0` |
+| fmt / clippy | `EXIT:0` / `EXIT:0` |
+| package build | `EXIT:0` |
+| native-build | `native-7ec3f5b-be9969708ab3 built and selected for its instance.` `EXIT:0` |
+| default e2e | `PASS: ...` + `EXIT:0` |
+| inverted SELFTEST=1 | `EXIT:1` (the augment-blasting inversion) |
+
+Visual: screenshots read-open 2 frame(s), sha256 76fe570ed922aadcab5ffe9d5a7bc45c2b68dd6d86d8d9f09335ded6967b3124 c28333df9299ad155b68785031f7f120752b83f2007bcaed30ded78c488c2b8e, verdict recorded, PNGs deleted
+CI: backend=github (ROUTE_DECISION backend=github kind=full, GH core 93%); single backend: no other backend tried
+
+The two frames are the run's exported panel captures: the reopened settings panel lights only mode button 4 (comparator-subtract) warm yellow while the fresh default panel lights only button 0, agreeing with the parsed pixel lines (`active=ffd25a lit=4` / `lit=0`). Hashes and verdicts are in `shots-manifest-49978376872.txt`; the PNGs were deleted locally after the verdict.
+
+### Package
+
+`ironfurnaces.hmod` **316,873 B**, SHA-256 `c594cbfc732c22b0606ada207533bf18aca0401b2ebf8d6476376a9063ed748e`, 531 entries, no packed `Cargo.lock`. Built twice with `rm -f Cargo.lock && cargo horizon-mod build`, `cmp` identical, deployed at the port root. `cargo horizon-mod check`: `ironfurnaces 0.2.17 (native-mod, format native-1/7ec3f5b46c…/e59da909…)` `EXIT:0`; `fits --build 7ec3f5b46c…`: `7ec3f5b  made for` `EXIT:0`. Not published by this job (the orchestrator publishes).
+
+### Coverage (updated)
+
+| Family (jar) | Result |
+|---|---|
+| red slot blasting: recipe family switched | tested hosted (stone did not cook under blasting while the plain furnace smelted it; coal kept) |
+| red slot smoking: recipe family switched | tested hosted (beef cooked, `xp=0.35`; raw iron refused, `cook=0/160`) |
+| red slot empty/other: smelting family | tested hosted (every earlier leg still smelts; the speed leg reads 80/160) |
+| cook time per family | measured: every 26.3 cooking recipe is 200 ticks, so the family does not change the total; the port scales whatever `processing_time` the matched recipe carries |
+| fuel augment (green) | not carried (next slice; gate row stands) |
+| factory / generator augment modes | not ported (their gate rows stand) |
+
+## Next slice
+
+Family: **the green-slot fuel augment (`ItemAugmentFuel`)** - gap line: the 0.2.15 coverage row "fuel / blasting / smoking / factory / generator effects | gate: implementable, not carried". The jar's `getCookTime()` multiplies the scaled cook time by 1.25 (ceil, at least one tick) while `ItemAugmentFuel` sits in GREEN (`BlockIronFurnaceTileBase.java:239-254`), and the burn scales with the same value - the jar's fuel-efficiency trade, read exactly before implementing. Same `machines` shape, no new surface. In-game assertion: an iron furnace with the fuel augment reads cook total 200 against a plain 160 on the same raw iron (parsed `cook=` from `/ironfurnaces info`), with speed+fuel at 100, `SELFTEST=fuel-augment` inverting it (routed from `SELFTEST=1`). Gate first: nothing new - the GREEN slot read already exists; re-check `getCookTime()`'s exact rounding and the burn formula against the jar.
+
+## 0.2.18 - The green fuel augment: a quarter slower cook, double burn (2026-12-17)
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Brief: `var/migration/brief-slice-ironfurnaces-topup.md` (its 0.2.17 body is superseded by the dispatch). **Update** route (dispatch-gate: OURS on main, publish an Update, never an Add). Pin unchanged: `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, game 26.3, launcher 0.2.110. Class `content`, tier `machines` (ledger authority): the tick's cook/burn formula is that shape's own block-entity half. Report: `var/migration/slice-ironfurnaces-topup.md`.
+
+### Gate first
+
+Log: `../_shared/evidence/ironfurnaces/gate-fuel-20261217.log`.
+
+- Scoped goal: the dispatch's fuel-augment line, from the then-notes tail `## Next slice`.
+- `licence-gate.py ironfurnaces` -> `Apache-2.0  status=ported-partial -> dispatchable` (exit 0);
+  `dispatch-gate.py ironfurnaces` -> `OURS on main (status=ported-partial): publish an Update, never an Add` (exit 0);
+  `precheck-mod.py` exit 3 (`already ported-partial: continue, do not scaffold`).
+- Merge state (checked before any PR action): PR **#2704** `Update ironfurnaces 0.2.17` is **OPEN** (head `submit/ironfurnaces-0.2.15`; it carries 0.2.15/0.2.16/0.2.17); the `main` entry's head version is **0.2.14**, owners `["AdLf0208"]`, source `AdLf0208/iron_furnaces` (PUBLIC, default `main`). **0.2.18 is unused.**
+- Delivered package re-measured before the slice: `ironfurnaces.hmod` **316,873 B**, SHA-256 `c594cbfc732c22b0606ada207533bf18aca0401b2ebf8d6476376a9063ed748e` (the 0.2.17 record).
+- Jar re-derived (`BlockIronFurnaceTileBase.java`, commit `41fde020`): `getCookTime()` `:239-254` - speed `max(1, speed / 2)`, fuel `max(1, ceil(speed * 1.25))`; burn `:1076-1092` - `(fuel * cook / 200)`, then **x2** for fuel and **/2** for speed, Java int math. Iron on a 200-tick recipe: cook 160 plain / 200 fuel / 80 speed; coal burn 1280 / 3200 / 320.
+- **Measured corrections:** the dispatch's "100 with speed" is false for iron - speed reads **80**; 100 is `ceil(80 * 1.25)`, the DIAMOND tier's fuel total, and would need both augments in one GREEN slot, which the jar never does (one item per slot). And the 0.2.15 speed leg's burn total was **640**, twice the jar's **320** (it omitted the `/2`); corrected here as part of the same formula.
+
+### What changed
+
+Upstream: `getCookTime()` reads GREEN and applies its family to the already-scaled speed; the lighting tick computes `furnaceBurnTime` from that value and doubles (fuel) or halves (speed) it after the integer division.
+
+This port:
+- `src/runtime.rs`: `Green { None, Speed, Fuel }` with `green(green_slot)` (the pure slot rule); `cook_total` now applies the jar's exact rules - speed `(ticks / 2).max(1)`, fuel `(ticks * 5).div_ceil(4).max(1)` (1.25 = 5/4 exactly, so integer ceil is Java's `Math.ceil`); `augmented_burn` applies the post-division x2 / /2.
+- `src/support.rs`: the GREEN slot's item id maps through `runtime::green`; the tick passes the family instead of a speed bool.
+- `tools/e2e.sh`: a fuel leg (fresh iron furnaces, fuel through the real menu) asserting cook 200 vs 160 and burn 3200 vs 1280, plus the speed leg's burn-total assertion 320 vs 1280; `SELFTEST=fuel-augment` inverts the fuel total and `SELFTEST=1` now routes to it (the blasting inversion keeps its named form).
+
+### Red then green
+
+Red, hosted (run **49993764172**, conclusion failure): `unit.log` -> `test result: FAILED. 57 passed; 2 failed` with `the_fuel_augment_raises_the_cook_by_a_quarter_and_doubles_the_burn` (`left: 160 right: 200`) and `the_speed_augment_halves_the_cook_time_and_quarters_the_fuel_it_burns` (`left: 640 right: 320`) + `EXIT:101`; that run's e2e stopped earlier on the pre-existing XP take leg (`FAIL: the take awarded 0 points, want 1`) before reaching the new one. A re-dispatch (run **49995619698**) reached it and failed in game as intended: `cook totals with/without the fuel augment: 160 / 160 (want 200 / 160)`, `burn totals ... 1280 / 1280`, `FAIL: the fuel-augmented iron furnace cooks in 160 ticks, want 200`.
+
+Green, hosted (run **50002805922**, conclusion success): `test result: ok. 59 passed; 0 failed` (`unit.log`), fmt/clippy `EXIT:0`, package build `EXIT:0`, native-build `EXIT:0` (`native-7ec3f5b-8e562577a89b`).
+
+### In-game assertion (quoted from the hosted run 50002805922, mirrored `e2e-human.log`)
+
+```
+  fuel-augmented: ironfurnaces iron -8 64 -6 burn=3192/3200 cook=9/200 input=minecraft:raw_iron:1 fuel=none output=none red=none green=ironfurnaces:augment_fuel:1 blue=none xp=0.00
+  plain:          ironfurnaces iron -4 64 -6 burn=1265/1280 cook=16/160 input=minecraft:raw_iron:1 fuel=none output=none red=none green=none blue=none xp=0.00
+  cook totals with/without the fuel augment: 200 / 160 (want 200 / 160)
+  burn totals with/without the fuel augment: 3200 / 1280 (want 3200 / 1280)
+  the fuel augment raised the cook to 200 (from 160) and the coal's burn to 3200 (from 1280)
+```
+
+The fuel augment went into GREEN through the real menu (`green=ironfurnaces:augment_fuel:1`), and the same raw iron reads 200 there against 160 in the plain furnace beside it; the coal's burn total doubles with it. The 0.2.15 speed leg in the same run reads `cook totals with/without the speed augment: 80 / 160` and `burn totals with/without the speed augment: 320 / 1280`.
+
+### Fail-capability
+
+`SELFTEST=1` routes to `SELFTEST=fuel-augment`, which demands the plain 160 from the fuel-augmented furnace. The hosted inverted leg ended
+`FAIL: SELFTEST fuel-augment: the inverted demand (160) is false because the fuel rule works; the leg fails as required (selftest, must fail)` + `EXIT:1`.
+The inversion is discriminating: if the fuel rule regressed, the demand would hold and the leg would exit 0, turning the hosted inverted job red instead of accepting a broken product. The default leg's plain-furnace 160/1280 is the other control. The red run above is the fail-capable proof of the new leg itself.
+
+### Ladder (hosted, `gh-slice.sh`; runs 49993764172 red, 49995619698 red, 50002805922 green)
+
+| Step | Result |
+|---|---|
+| route | `ROUTE_DECISION backend=github kind=full` (GH core 96%; the red dispatch 88%) |
+| red unit | 57 passed, 2 failed, `EXIT:101` (run 49993764172) |
+| red in game | `FAIL: the fuel-augmented iron furnace cooks in 160 ticks, want 200` `EXIT:1` (run 49995619698) |
+| unit | `test result: ok. 59 passed; 0 failed` `EXIT:0` |
+| fmt / clippy | `EXIT:0` / `EXIT:0` |
+| package build | `EXIT:0` |
+| native-build | `native-7ec3f5b-8e562577a89b built and selected for its instance.` `EXIT:0` |
+| default e2e | `PASS: ...` + `EXIT:0` |
+| inverted SELFTEST=1 | `EXIT:1` (the fuel-augment inversion) |
+
+Visual: screenshots read-open 2 frame(s), sha256 bc00c5b03529533147a4a8d6ccb5f2290d01b30a22840f4e8eea3adb93571053 e94fd28df349d4f918f85d6b318a3bdbcd4da3e71bf5a51c7ea1ba4cc1dc18ab, verdict recorded, PNGs deleted
+CI: backend=github (ROUTE_DECISION backend=github kind=full, GH core 96%); single backend: no other backend tried
+
+The two frames are the run's exported panel captures: the reopened panel lights only mode button 4 (warm yellow) while the fresh default panel lights only button 0, agreeing with the parsed pixel lines (`lit=4` sample `4:ffd25a` / `lit=0` sample `0:ffd25a`); the three augment wells are drawn in the left column. Hashes are in `shots-manifest.txt` and `../_shared/evidence/SCREENSHOT-HASHES.txt`; the PNGs were deleted locally after the verdict.
+
+### Package
+
+`ironfurnaces.hmod` **317,974 B**, SHA-256 `33c77cb9714b6b22bf9719f943f751e32093479d3467e5d7070acfd40ad8b345`, no packed `Cargo.lock`. Built twice with `rm -f Cargo.lock && cargo horizon-mod build`, `cmp` identical, deployed at the port root (0.2.18). `cargo horizon-mod check`: `ironfurnaces 0.2.18 (native-mod, format native-1/7ec3f5b46c…/e59da909…)` `EXIT:0`; `fits --build 7ec3f5b46c…`: `7ec3f5b  made for` `EXIT:0`. Not published by this job (the orchestrator publishes).
+
+### Coverage (updated)
+
+| Family (jar) | Result |
+|---|---|
+| green slot fuel: cook x1.25 rounded up | tested hosted (`cook=…/200` against the plain 160; the red run read 160) |
+| green slot fuel: burn x2 after the division | tested hosted (`burn=…/3200` against 1280) |
+| green slot speed: cook halved, burn halved | tested hosted (`80 / 160`, `320 / 1280`; the burn half corrected from 0.2.15's missing `/2`) |
+| green slot other/empty | tested hosted (every earlier leg still smelts at the plain total) |
+| factory / generator augment modes | not ported (their gate rows stand) |
+
+## Next slice
+
+Family: **the blue-slot factory augment (`ItemAugmentFactory`)** - gap line: the 0.2.15 coverage row "factory / generator effects | gate: implementable, not carried". The jar's factory mode turns the one-input furnace into six parallel cooking slots with their own totals (`getFactoryCookTime(slot)`, `BlockIronFurnaceTileBase.java:270-290`, `FACTORY_INPUT = 7..12`, `factoryCookTime[6]`) and the blue slot is what enables it. It fits the same `machines` shape (a wider container and its menu are that shape's own), but it is the largest remaining augment: gate first whether the factory's six-slot menu, its `getFactorySpeed` and the jar's `factoryCookTime` bookkeeping can be expressed with the current `ModContainer`/menu Part, and whether the augment swap's `dropContents()` (`:770-776`) has a supported route. In-game assertion: a factory-augmented furnace with six raw iron and one coal finishes six ingots while a plain one finishes one, each `info` slot parsed; `SELFTEST=factory-augment` inverting it. Cheaper alternative: the generator augment (FE buffer + `Registrar::block_energy`) once an energy readout exists in the harness.
+
+## 0.2.19 - The generator augment and the FE buffer (2026-12-17)
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Brief: `var/migration/brief-slice-ironfurnaces-topup.md` (rewritten for this slice; the dispatch is authoritative over the file's older body, per `AGENTS.md`). **Update** route (dispatch-gate: OURS on main, publish an Update, never an Add). Pin unchanged: `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, game 26.3, launcher 0.2.110. Class `content`, tier `machines` (ledger authority): the energy capability and the block entity's tick are that shape's own block-entity half. Report: `var/migration/slice-ironfurnaces-topup.md`.
+
+### Gate first
+
+Log: `../_shared/evidence/ironfurnaces/gate-factory-generator-20261217.log`.
+
+- Scoped goal: the then-notes tail `## Next slice` (the blue-slot factory augment), quoted in the log.
+- `licence-gate.py ironfurnaces` -> `Apache-2.0  status=ported-partial -> dispatchable` (exit 0);
+  `dispatch-gate.py ironfurnaces` -> `OURS on main (status=ported-partial): publish an Update, never an Add` (exit 0);
+  `precheck-mod.py` exit 3 (`already ported-partial: continue, do not scaffold`).
+- Merge state (checked before any PR action): PR **#2704** `Update ironfurnaces 0.2.18` is **OPEN** (not merged; it carries 0.2.15-0.2.18, head `submit/ironfurnaces-0.2.15`); the `main` entry's head version is **0.2.14**, owners `["AdLf0208"]`, source `AdLf0208/iron_furnaces` (PUBLIC, default `main`). **0.2.19 is unused.**
+- Delivered package re-measured before the slice: `ironfurnaces.hmod` **317,974 B**, SHA-256 `33c77cb9714b6b22bf9719f943f751e32093479d3467e5d7070acfd40ad8b345` (the 0.2.18 record).
+- The factory's four gate questions (container/menu, `getFactorySpeed`, `factoryCookTime`, `dropContents`) all measure as fits: `ModContainer.slots` is a `usize`, the menu JSON takes any `slots`/`data_slots`, `LevelRef::recipe_for` resolves a slot's recipe, saved ints hold the per-slot totals (16-bit data slots suffice: totals are <= ~200), and `LevelRef::spawn_item` is the supported drop route. **But** the factory's cook loop consumes FE per slot (`energyRecipe = cookingTime * 20`; `if (getEnergy() >= energy || factoryCookTime[i] > 0)`, `:859-863`) and factory mode is exclusive with the furnace branch (`:835`/`:927`/`:1017`), while this port had no energy buffer and a one-mod game has no FE source but the generator augment. The dispatch's factory assertion is corrected from the artefact: six raw iron + one coal finishes nothing in factory mode (the coal is never used there), and the active factory slot count is 4/5/6 by energy tier - an iron furnace has **two** (start 2, size 4, `:846-847`), not six.
+- So this slice carries the dispatch's named cheaper alternative and the factory's prerequisite: the **generator augment** with the energy buffer. No `blocked(<symbol>)` was needed for the factory's four questions; its remaining dependency is the energy surface, landed here.
+
+### What changed
+
+Upstream: `ItemAugmentGenerator` in BLUE selects the generator branch (`isGenerator()` `:2165-2175`): the fuel in `GENERATOR_FUEL` (slot 6) is burned into the energy buffer at `getGeneration()` RF/tick (`:350-388`; GREEN speed doubles it, fuel takes three quarters), the burn is `getGeneratorBurn()` (`:412-436`: the fuel's burn time, speed halving, fuel doubling), generation stops at `getCapacityFromTier()` (`:1180-1186` with Config defaults 80,000 / 200,000 / 1,000,000), and the normal furnace branch does not run.
+
+This port:
+- `src/runtime.rs`: `Blue { Furnace, Factory, Generator }` + `blue(blue_slot)` (the pure mode rule), `generation(base_rf, green)`, `generator_burn(fuel_time, green)`, the saved `Generator { burn, energy }` (burn in twentieths of a tick - the jar's `double generatorBurn` made exact in ints, one unit per RF), `generator_tick(..)` (light, burn down, fill, stop at capacity), `generator_fuel_fits(blue, burn_time)`, `Tier::generation()` and `Tier::energy_capacity()` (the jar's Config defaults).
+- `src/support.rs`: the container and the menu are **seven** slots (slot 6 is the generator's fuel, `GENERATOR_FUEL`); `Registrar::block_energy` on every tier (`ModEnergyBuffer`: capacity per tier, no insert, everything extractable through all faces - the jar's generator sets maxReceive 0 and maxExtract the maximum); the tick's generator branch writes the saved `GeneratorBurn`, `GeneratorBurnTotal` and the capability's own `energy` int; the slot-6 menu rule takes only a burning item while the generator augment is in BLUE; `consume_fuel` is per slot; `publish_signal` is split so the generator can publish the energy handler's comparator signal (upstream's `:313-343`); `/ironfurnaces info` ends `energy=<n>`.
+- `src/screen.rs`: the generator's slot at [56,35] with its drawn well.
+- `data/ironfurnaces/horizon/menu/furnace_settings.json`: seven slots, six data slots.
+- `tools/e2e.sh`: a generator leg (augment through the real menu into BLUE, coal into slot 306, two parsed `energy=` reads rising while a plain furnace stays 0); `SELFTEST=generator-augment` inverts it and `SELFTEST=1` now routes there (the fuel inversion keeps its named form).
+
+### Red then green
+
+Red, hosted (run **50024165293**, conclusion failure): `unit.log` -> `test result: FAILED. 66 passed; 3 failed` - `one_coal_runs_the_generator_for_its_burn_and_makes_its_total_rf` (`left: (0, 0) right: (32000, 800)`), `the_generator_fuel_slot_takes_a_burning_item_only_in_generator_mode`, `the_generator_stops_at_its_capacity_and_keeps_its_fuel` + `EXIT:101`; the same run's e2e failed in game on the new assertion after every earlier leg passed: `FAIL: the generator-augmented furnace made no energy: ironfurnaces iron 16 64 -6 ... blue=ironfurnaces:augment_generator:1 ... energy=0` + `EXIT:1`. The red bytes are kept as `unit-red-0.2.19.log` and `e2e-red-0.2.19.log`.
+
+Green, hosted (run **50034224127**, conclusion success): `test result: ok. 69 passed; 0 failed`, fmt/clippy `EXIT:0`, package build `EXIT:0`, native-build `EXIT:0`.
+
+### In-game assertion (quoted from the hosted run 50034224127, mirrored `e2e-launcher-0.2.19.log`)
+
+```
+  generator: ironfurnaces iron 16 64 -6 burn=0/0 cook=0/0 input=none fuel=none output=none red=none green=none blue=ironfurnaces:augment_generator:1 xp=0.00 energy=1000
+  generator after 20 more ticks: energy=2560
+  plain:     ironfurnaces iron 24 64 -6 burn=0/0 cook=0/0 input=none fuel=none output=none red=none green=none blue=none xp=0.00 energy=0
+  energy with/without the generator augment: 1000 -> 2560 (plain 0, want rising and 0)
+  the generator augment filled the FE buffer (1000 -> 2560) while a plain furnace stayed at 0
+```
+
+The generator augment went into BLUE through the real menu, the coal into slot 6 (menu slot 306), and the buffer rises by a multiple of the iron tier's 40 RF/tick; the plain furnace on the same reads stays 0. The 0.2.15-0.2.18 legs in the same run are untouched (speed 80/160, fuel 200/160, blasting family, hopper faces).
+
+### Fail-capability
+
+`SELFTEST=1` routes to `SELFTEST=generator-augment`, which demands no energy from the generator furnace. The hosted inverted leg ended
+`FAIL: SELFTEST generator-augment: the inverted demand (no energy) is false because the generator works; the leg fails as required (selftest, must fail)` + `EXIT:1`.
+The inversion is discriminating: if the generator rule regressed the demand would hold and the leg would exit 0, turning the hosted inverted job red instead of accepting a broken product. The red run above is the fail-capable proof of the new leg itself.
+
+### Ladder (hosted, `gh-slice.sh`; runs 50024165293 red, 50034224127 green)
+
+| Step | Result |
+|---|---|
+| route | `ROUTE_DECISION backend=github kind=full` (GH core 93% red, 96% green) |
+| red unit | 66 passed, 3 failed, `EXIT:101` (run 50024165293) |
+| red in game | `FAIL: the generator-augmented furnace made no energy` `EXIT:1` (run 50024165293) |
+| unit | `test result: ok. 69 passed; 0 failed` `EXIT:0` |
+| fmt / clippy | `EXIT:0` / `EXIT:0` |
+| package build | `EXIT:0` |
+| native-build | `EXIT:0` |
+| default e2e | `PASS: ...` + `EXIT:0` |
+| inverted SELFTEST=1 | `EXIT:1` (the generator-augment inversion) |
+| local check / fits | `ironfurnaces 0.2.19 (native-mod, format native-1/7ec3f5b46c…/e59da909…)` `EXIT:0`; `7ec3f5b  made for` `EXIT:0` |
+
+Visual: screenshots read-open 2 frame(s), sha256 603b66b5441e58c800c4be19b76a8d84bec36e38806bdb290a03c98ec02f3799 82050179dac7d8fb3d000c2454dfcdd50245fc4efd9f86c6c645c43bb7d3e8f5, verdict recorded, PNGs deleted
+CI: backend=github (ROUTE_DECISION backend=github kind=full, GH core 96%); single backend: no other backend tried
+
+The two frames are the run's exported panel captures: the reopened panel lights only mode button 4 (warm yellow) while the fresh default panel lights only button 0, agreeing with the parsed pixel lines (`lit=4` sample `4:ffd25a` / `lit=0` sample `0:ffd25a`); the augment wells and the generator's well are drawn in the left column. Hashes are in `shots-manifest.txt` and `../_shared/evidence/SCREENSHOT-HASHES.txt`; the PNGs were deleted locally after the verdict.
+
+### Package
+
+`ironfurnaces.hmod` **323,601 B**, SHA-256 `1113bed76511bbbd47effb83f2fde05eeff9294e1f84ca304a9bc84be7c0556b`, 531 entries, no packed `Cargo.lock`. Built twice with `rm -f Cargo.lock && cargo horizon-mod build`, `cmp` identical, deployed at the port root (0.2.19). The hosted run built the same code from the branch bytes; the final local rebuild carries only documentation edits made afterwards (the manifest description, README and one source comment - no behaviour; the 0.2.18 precedent, stated rather than hidden). `cargo horizon-mod check`: `ironfurnaces 0.2.19 (native-mod, format native-1/7ec3f5b46c…/e59da909…)` `EXIT:0`; `fits --build 7ec3f5b46c…`: `7ec3f5b  made for` `EXIT:0`. Not published by this job (the orchestrator publishes).
+
+### Coverage (updated)
+
+| Family (jar) | Result |
+|---|---|
+| blue slot generator: fuel in slot 6 becomes FE | tested hosted (`energy=1000` -> `2560` on the iron tier's 40 RF/tick) |
+| blue slot generator: stops at capacity | unit-tested (`the_generator_stops_at_its_capacity_and_keeps_its_fuel`); not reached in game (80,000 FE at 40/tick) |
+| green speed / fuel on generation and burn | unit-tested (`generation`, `generator_burn` tables); in game the green legs above prove the same slots' furnace effects |
+| generator fuel slot admission (generator in BLUE + burning item) | unit-tested (`generator_fuel_fits`); the hosted leg placed coal through that slot |
+| red augment on the generator (smoking nutrition / blasting GeneratorRecipe) | not carried: the food component and the mod's own `GeneratorRecipe` type are not ported; the no-red burn branch is |
+| energy capability to neighbours | declared (`block_energy`, extract-only); transfer not asserted - a one-mod game has no energy sink |
+| blue augment swap dropping the contents (`dropContents`, `:770-776`) | deviation: not carried - every slot stays reachable through this port's always-open seven-slot menu, so dropping would only lose items |
+| factory mode | gate: fits container/menu/bookkeeping, but needs this slice's FE; next slice with the corrected premise (FE per slot, 4/5/6 slots by tier) |
+| vibranium / unobtainium recipes (4) | `blocked(no-parent-surface)` (unchanged) |
+
+## Next slice
+
+Family: **the blue-slot factory augment (`ItemAugmentFactory`)** - gap line: the 0.2.15 coverage row "factory / generator effects | gate: implementable, not carried" (the factory half). It is now unblocked: this slice landed the FE buffer and generator it needs, so a factory furnace can be charged from a generator furnace beside it (the energy capability). The jar's factory mode runs 4/5/6 parallel slots by energy tier (`:846-847`), each on its own recipe and total (`getFactoryCookTime`, `getFactorySpeed`, `FACTORY_INPUT = 7..12`), consuming `cookingTime * 20` FE per slot (`:859-863`), with `factoryCookTime[6]`/`factoryTotalCookTime[6]` in data slots and the `split`/`fillEmptySlots` redistribution. In-game assertion: a factory-augmented netherite furnace (tier 2, six slots) with six raw iron, charged from a generator furnace beside it, finishes six ingots while a plain furnace finishes one, each `info` slot parsed; `SELFTEST=factory-augment` inverting it. Gate first: the `menu_slot_rules` event can read the factory input slots (it can), the data-slot count (18) is accepted by the engine, and the energy reaches the factory furnace from the generator through `move_energy`.
+
+## 0.2.20 - The blue-slot factory augment: parallel FE-driven slots (2026-12-17)
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Brief: `var/migration/brief-slice-ironfurnaces-topup.md`. **Update** route (dispatch-gate: OURS on main, publish an Update, never an Add). Pin unchanged: `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, game 26.3, launcher 0.2.110. Class `content`, tier `machines` (ledger authority): the container, the energy capability and the tick are that shape's own block-entity half. Report: `var/migration/slice-ironfurnaces-topup.md`.
+
+### Gate first
+
+Log: `../_shared/evidence/ironfurnaces/gate-factory-20261217b.log`.
+
+- Scoped goal: the 0.2.19 notes tail's `## Next slice` (the blue-slot factory), quoted in the log.
+- `licence-gate.py ironfurnaces` -> `Apache-2.0  status=ported-partial -> dispatchable` (exit 0);
+  `dispatch-gate.py ironfurnaces` -> `OURS on main (status=ported-partial): publish an Update, never an Add` (exit 0);
+  `precheck-mod.py` exit 3 (`already ported-partial: continue, do not scaffold`).
+- Merge state (checked before any PR action): PR **#2704** `Update ironfurnaces 0.2.19` is **OPEN** (not merged; head `submit/ironfurnaces-0.2.15`, it carries 0.2.15-0.2.19); the `main` entry's head version is **0.2.14**, owners `["AdLf0208"]`, source `AdLf0208/iron_furnaces` (PUBLIC, default `main`). **0.2.20 is unused.**
+- Delivered package re-measured before the slice: `ironfurnaces.hmod` **323,601 B**, SHA-256 `1113bed76511bbbd47effb83f2fde05eeff9294e1f84ca304a9bc84be7c0556b` (the 0.2.19 record).
+- Jar re-derived at the gate (`upstream/ironfurnaces-neoforge`, `41fde020`): `FACTORY_INPUT = {7..12}` and `FACTORY_INPUT[j] + 6` outputs (`:84`, `:1722`); `factoryCookTime[6]`/`factoryTotalCookTime[6]` (`:91-92`); `getFactoryCookTime`/`getFactorySpeed` (`:273-305`, the GREEN rule included); the factory tick `:835-925` with `energyRecipe = cookingTime * 20` doubled for speed and halved for fuel (`:859-862`), the `energy >= cost || cook > 0` start rule and the per-tick drain `energy / total` (`:863-866`), the completion correction (`:870-884`); `canFactorySmelt`/`smeltFactoryItem` (`:1721-1755`); `IisItemValidForSlot` (`:2025-2050`); `dropContents` (`:341-348`); `Config` tiers (iron 0, gold/silver 1, netherite 2) and capacities 80k/200k/1M.
+- **Measured corrections** to the dispatch's premise: the factory runs **2/4/6** slots by energy tier, not 4/5/6 (`start`/`size` are indexes into the six-slot `FACTORY_INPUT`: tier 0 iterates 2..4); the FE is per item, drained as `(cookingTime*20)/total` per tick; a started slot keeps cooking at 0 FE (the jar clamps energy at 0, `FEnergyStorage.setEnergy`).
+- Pin surface measured: the menu JSON's `data_slots` is a plain `usize` (registered by `m.data_slots.into()`, pin `modding/mods/mod.rs:1441`) and the block entity's synced data is capped at **256** (`native_live_holder_tests.rs:202-208`), so 18 data slots is accepted; `fn:move_energy` is stamped and exported (`mod_api::move_energy`, `ENERGY` beside it), with `level_tick_post` stamped and this campaign's own `actuallyadditions` precedent for a cross-block move at that moment (a block entity is out of the world during its own tick); `Registrar::block_energy` is already declared here. No `blocked(<symbol>)`.
+
+### What changed
+
+Upstream: `ItemAugmentFactory` in BLUE selects the factory branch (`isFactory()`, `:2169-2171`), which is exclusive with the furnace and generator branches (`:835`/`:927`/`:1017`). Each active slot (2/4/6 by tier, `:845-846`) looks up its own recipe in the RED family (`:194-208`), keeps its own total (`getFactoryCookTime`, `:273-288`), and while the buffer holds the item's cost (or the slot already started) advances one tick, draining `(cookingTime*20)/total` FE (`:859-866`); at the total it smelts into the slot six on and corrects the buffered FE (`:870-884`).
+
+This port:
+- `src/runtime.rs`: `FACTORY_INPUT`/`FACTORY_OUTPUT`/`CONTAINER_SLOTS`, `Tier::energy_tier` (the `Config` tier the capacity already encoded), `factory_range` (the jar's `start..size`), `factory_energy`, `factory_cook_time`, `FactorySlot` and `factory_tick` (the jar's start rule, per-tick drain, completion correction and 0-FE continuation).
+- `src/support.rs`: the container is **nineteen** slots and the menu **eighteen** data slots (6 + the factory's 6 cook counters and 6 totals); `block_energy` now declares both directions (the factory takes FE in, `:838-843`, the generator gives it out, `:929-934`; one static declaration cannot switch with the mode - recorded deviation); the tick's factory branch; the per-slot saved `FactoryCookTime<i>`/`FactoryTotalCookTime<i>`/`FactoryUsedRF<i>`; the `level_tick_post` energy pull from the furnace's neighbours through `move_energy`; the factory menu-slot rules (outputs refuse, inputs are the tier's active slots with a cooking item); the readout's `factory_in=`/`factory_out=`/`factory_progress=`.
+- `src/screen.rs`: the panel is 176x216 (the vanilla 166 plus the factory grid), the inventory moves to y=140, and the twelve factory wells with the input progress bars are drawn from the new data slots.
+- `data/ironfurnaces/horizon/menu/furnace_settings.json`: `{"slots": 19, "data_slots": 18, "results": [2]}`.
+- `tools/e2e.sh`: a factory leg (netherite factory furnace charged from a generator furnace beside it, six raw iron one per input through the menu, six ingots each parsed while a plain netherite furnace finishes one), `SELFTEST=factory-augment` inverting it and `SELFTEST=1` routed there; the 0.2.15 augment leg now takes the factory augment back out after proving the blue slot took it (a factory in BLUE switches the branch that leg tests).
+
+### Red then green
+
+Red 1 (run **50044055967**, conclusion failure): the ladder job failed at `cargo fmt --check` on the new runtime lines (a real red but not the test's, the 0.2.17 precedent); the e2e job passed on the old harness (`PASS` + `EXIT:0`, the baseline intact). Re-pushed formatted (branch commit `e3563ed`).
+
+Red 2 (run **50048081382**, conclusion failure): unit `test result: FAILED. 70 passed; 9 failed`, every failure `not yet implemented: 0.2.20: ...` from the `todo!()` stubs (`unit.log`); the e2e job green again on the unchanged product.
+
+Then the implementation runs, all hosted (the ladder green from the first of these, 79 tests):
+- run **50057501195** (`ROUTE_DECISION backend=sengi kind=full runner_label=sengi-basic-4-ubuntu-2404`, active 30 >= limit 20): ladder green (79 passed, fmt/clippy EXIT:0) and the package step green (rebuilt and `cmp` identical, `CHECK_EXIT=0`, `FITS_EXIT=0`, 330,647 B `d8dedde0…`); **e2e failed early** at `FAIL: the iron furnace did not start cooking`: the readout field `factory_cook=` ended in `cook=`, so the harness's greedy `.*cook=` parses and `cook=0/` case patterns matched the factory's `0/0` first. Renamed to `factory_progress=`.
+- run **50060742908** (backend github): ladder green; **e2e failed** at `FAIL: the factory furnace's energy did not rise: 32000 -> 32000` - one coal is exactly 32,000 burn units, which a netherite generator (1,000 RF/tick) spends in 32 ticks, so it was exhausted before the first read. The leg now gives eight coal.
+- run **50066919417** (backend groundbox): ladder green; **e2e failed** at `FAIL: the six factory inputs did not take one raw iron each` - `ctl click-slot SLOT true` is a plain left click (`click-slot SLOT [right] [shift]` flags are words); the first click put the whole stack in one slot. The leg now sends `click-slot SLOT right`, and the intermediate input count is printed rather than asserted (a netherite factory cooks in five ticks, so a slot can already be empty again by the read).
+
+Green, hosted: run **50069699562** (success, `ROUTE_DECISION backend=buildpulse kind=full runner_label=bp-ubuntu-latest-x64-2x`) was green on the ladder and e2e, but `verify-sdk-package.py` refused its package (`FAIL package matches the tree differs: README.md`): `gh-slice.sh prepare` never copies README.md to the branch, so the package embedded the author repo's 0.2.7-era README. The port's README was pushed to the branch (commit `adec3b2`) and the pipeline re-dispatched. **Final green (run 50075570351, conclusion success, `ROUTE_DECISION backend=groundbox kind=full runner_label=groundbox-4vcpu-ubuntu-2404`):** unit `test result: ok. 79 passed; 0 failed` `EXIT:0`, fmt `EXIT:0`, clippy `EXIT:0`, package step `EXIT:0` (rebuilt and `cmp` identical, `CHECK_EXIT=0`, `FITS_EXIT=0`), native-build `EXIT:0`, default e2e `PASS` + `EXIT:0`, inverted SELFTEST `EXIT:1`.
+
+### In-game assertion (quoted from the final hosted run 50075570351, mirrored `e2e-human.log`)
+
+```
+  factory charged from the generator beside it: energy 34000 -> 72000
+  factory inputs after the fill: 0/6 raw iron; energy=109000
+  factory after 30 ticks: ironfurnaces netherite 0 64 -4 burn=0/0 cook=0/0 input=none fuel=none output=none red=none green=none blue=ironfurnaces:augment_factory:1 xp=4.20 energy=151000 factory_in=none,none,none,none,none,none factory_out=minecraft:iron_ingot:1,minecraft:iron_ingot:1,minecraft:iron_ingot:1,minecraft:iron_ingot:1,minecraft:iron_ingot:1,minecraft:iron_ingot:1 factory_progress=0/5,0/5,0/5,0/5,0/5,0/5
+  plain furnace beside it: ironfurnaces netherite 8 64 -4 burn=2/40 cook=0/5 input=none fuel=none output=minecraft:iron_ingot:1 red=none green=none blue=none xp=0.70 energy=0 factory_in=none,none,none,none,none,none factory_out=none,none,none,none,none,none factory_progress=0/0,0/0,0/0,0/0,0/0,0/0
+  factory ingots: 6/6, inputs left: 6/6 empty
+  six parallel factory slots each finished their own ingot while the plain furnace finished one
+```
+
+What it proves: the factory augment in BLUE made the furnace pull FE from the generator furnace beside it (34,000 -> 72,000, the energy capability moved at `level_tick_post`), and six raw iron placed one per factory input through the real menu each finished their own ingot in their own output slot (6/6, inputs 6/6 empty, `xp=4.20` = six 0.7 smelts), while the plain netherite furnace beside it finished exactly one. (The printed "factory inputs after the fill: 0/6" is the netherite five-tick cook already consuming them; the final six-ingot row is the assertion.)
+
+### Fail-capability
+
+`SELFTEST=1` routes to `SELFTEST=factory-augment`, which demands that the factory made no six ingots. The hosted inverted leg ended
+`FAIL: SELFTEST factory-augment: the inverted demand (not six ingots) is false because the factory works; the leg fails as required (selftest, must fail)` + `EXIT:1` (`e2e-selftest-1.log`).
+The inversion is discriminating: if the factory rule regressed the demand would hold and the leg would exit 0, turning the hosted inverted job red instead of accepting a broken product. The default leg's plain-furnace one-ingot differential is the other control, and the five red runs above are the fail-capable history of the new leg itself.
+
+### Ladder (hosted, `gh-slice.sh`)
+
+| Step | Result |
+|---|---|
+| route | `ROUTE_DECISION backend=groundbox kind=full runner_label=groundbox-4vcpu-ubuntu-2404` (final run; the first green was buildpulse `bp-ubuntu-latest-x64-2x`) |
+| red 1 (fmt) | run 50044055967: ladder failure at `fmt --check`; e2e job success |
+| red 2 (tests) | run 50048081382: `FAILED. 70 passed; 9 failed` (`todo!()` stubs), `EXIT:101`; e2e job success |
+| e2e red 1 | run 50057501195: `FAIL: the iron furnace did not start cooking` `EXIT:1`; ladder success 79 passed |
+| e2e red 2 | run 50060742908: `FAIL: the factory furnace's energy did not rise: 32000 -> 32000` `EXIT:1` |
+| e2e red 3 | run 50066919417: `FAIL: the six factory inputs did not take one raw iron each` `EXIT:1` |
+| unit | `test result: ok. 79 passed; 0 failed` `EXIT:0` |
+| fmt / clippy | `EXIT:0` / `EXIT:0` |
+| package | rebuilt and `cmp` identical, `CHECK_EXIT=0`, `FITS_EXIT=0` (`package-manifest.txt`) |
+| native-build | `EXIT:0` |
+| default e2e | `PASS: …` + `EXIT:0` |
+| inverted SELFTEST=1 | `EXIT:1` (the factory-augment inversion) |
+
+Visual: screenshots read-open 2 frame(s), sha256 4da35d6ef90240b0d958f88c7c34935f14b2b4aad689e092fc8c7b6c6e487668 a1eab5dd75e828d441a27f33cd540b915f60d11249b512417c89ee12938f7a22, verdict recorded, PNGs deleted
+CI: backend=groundbox (ROUTE_DECISION backend=groundbox kind=full runner_label=groundbox-4vcpu-ubuntu-2404); single backend: no other backend tried
+
+The two frames are the run's exported panel captures: the reopened panel lights only mode button 4 (comparator-subtract) warm yellow while the fresh default panel lights only button 0, agreeing with the parsed pixel lines (`lit=4` sample `4:ffd25a` / `lit=0` sample `0:ffd25a`); the augment wells, the generator well and the factory grid are drawn. Hashes and verdicts are in `shots-manifest.txt`; the PNGs were deleted locally after the verdict.
+
+### Package
+
+`ironfurnaces.hmod` **331,213 B**, SHA-256 `680ab750cd7038b45d6c817ec4342f529639ad426d6b32ad53b996dce27ece88`, 531 entries, no packed `Cargo.lock`; built by the hosted workflow (its package step rebuilt it and `cmp` found no difference; `CHECK_EXIT=0`, `FITS_EXIT=0`) and deployed to the port root by `gh-slice.sh mirror` (`package-deployed.txt`). Not published by this job (the orchestrator publishes).
+
+### Coverage (updated)
+
+| Family (jar) | Result |
+|---|---|
+| factory: the tier's active slots cook in parallel (2/4/6) | tested hosted on tier 2 (six slots, six ingots); the 2/4 range is unit-tested (`the_factory_runs_two_four_or_six_slots_by_tier`) |
+| factory: `cookingTime * 20` FE per item, green modifiers | unit-tested (`a_factory_item_costs_its_cooking_time_times_twenty_fe`, `one_factory_item_drains_exactly_its_cost`); in game the buffer charged and the six items ran |
+| factory: starts only at the whole cost, finishes once started at 0 FE | unit-tested (`a_factory_slot_cooks_only_with_energy_or_once_started`, `a_started_factory_slot_finishes_at_zero_energy`) |
+| factory: charged from a generator furnace beside it (energy capability) | tested hosted (`energy 34000 -> 72000`) |
+| factory: 19-slot menu, 18 data slots | tested hosted (the menu leg counts 19; the panel and readout read the data slots) |
+| factory: per-slot progress and totals | tested hosted (`factory_progress=0/5` per slot after each finished; `factory_slots_cook_independently` unit) |
+| factory outputs taken by the player only (`autoFactoryIO` not carried) | not carried: needs the settings GUI; the menu is the way out |
+| factory-mode comparator slot set (7..18) | not carried: the furnace-slot formula is kept in every mode |
+| blue augment swap dropping the contents (`dropContents`) | deviation: not carried (every slot stays reachable in the always-open menu) |
+| the per-mode face map (generator sides reach slot 6; factory modes reach 7..18) | not carried: one static face map, the furnace-mode defaults |
+| the auto-split toggle (`split`/`fillEmptySlots`) | not carried (default off upstream, `FurnaceSettings.autoSplit = 0`) |
+| vibranium / unobtainium recipes (4) | `blocked(no-parent-surface)` (unchanged) |
+
+`## Upstream defects fixed`: none found in this slice; the jar's factory rules are internally consistent. The dispatch's premise (4/5/6 slots) was the error, corrected from the artefact (2/4/6).
+
+### Build artefact cleanup
+
+No local build ran this slice (hosted only), so no local export cache or version dir was created:
+`ports/ironfurnaces/target/` does not exist and `~/.cache/horizon-e2e/7ec3f5b/ironfurnaces` was
+never made. The screenshot PNGs mirrored from the runs (50069699562: reopened-panel.png 354,517 B;
+50075570351: reopened-panel.png 317,548 B; both default-panel frames) were read-open, hashed and
+deleted after the verdict; their hashes are in each run's `shots-manifest.txt`. The delivered
+`ironfurnaces.hmod` and the evidence logs are kept.
+
+## Next slice
+
+Family: **the generator's red-slot branches** - gap line: the 0.2.19 coverage row "red augment on the generator (smoking nutrition / blasting GeneratorRecipe) | not carried". The jar burns food for `getSmokingBurn` under `ItemAugmentSmoking` and matches its own `GeneratorRecipe` under `ItemAugmentBlasting` (`BlockIronFurnaceTileBase.java:382-436`, `:2002-2016`), the two branches this port skips. It fits the `machines` shape: the gate table already measured `register_recipe_type` and `recipe_for` as implementable. In-game assertion: a generator-augmented furnace with the smoking augment in RED and beef in slot 6 reads a higher `energy=` per tick than the same beef with no red augment (its nutrition burn), parsed from `/ironfurnaces info`, with `SELFTEST=generator-red` inverting it; gate first the food component read and the mod recipe type's registration at the pin. Cheaper alternative: the factory-mode comparator slot set (7..18 tier-gated, `BlockIronFurnaceBase.java:305-343`), a parsed redstone-wire assertion with no new API.
+
+## 0.2.21 - The generator's red-slot branches: food nutrition under smoking (2026-12-17)
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Brief: `var/migration/brief-slice-ironfurnaces-topup.md`. **Update** route (dispatch-gate: OURS on main, publish an Update, never an Add). Pin unchanged: `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, game 26.3, launcher 0.2.110. Class `content`, tier `machines` (ledger authority): the generator's burn source is that shape's own block-entity half. Report: `var/migration/slice-ironfurnaces-topup.md`.
+
+### Gate first
+
+Log: `../_shared/evidence/ironfurnaces/gate-generator-red-20261217.log`.
+
+- Scoped goal: the 0.2.20 notes tail `## Next slice` (the generator's red-slot branches), quoted in the log.
+- `licence-gate.py ironfurnaces` -> `Apache-2.0  status=ported-partial -> dispatchable` (exit 0);
+  `dispatch-gate.py ironfurnaces` -> `OURS on main (status=ported-partial): publish an Update, never an Add` (exit 0);
+  `precheck-mod.py` exit 3 (`already ported-partial: continue, do not scaffold`).
+- Merge state (checked before any PR action; this job takes none): PR **#2704** `Update ironfurnaces 0.2.20` is **OPEN** (`state=OPEN`, `mergedAt=null`, head `submit/ironfurnaces-0.2.15`; it carries 0.2.15-0.2.20); the `main` entry's head version is **0.2.14**. **0.2.21 is unused.**
+- Delivered package re-measured before the slice: `ironfurnaces.hmod` **331,213 B**, SHA-256 `680ab750cd7038b45d6c817ec4342f529639ad426d6b32ad53b996dce27ece88` (the 0.2.20 record).
+- Jar re-derived (`upstream/ironfurnaces-neoforge`, `41fde020`): `getSmokingBurn`/`getSmokingBurnTime` (`:382-410`, food nutrition x 800), `getGeneratorBurn` (`:412-431`, the RED branch then the GREEN rule), `isItemGeneratorFuel` (`:432-445`), and `IisItemValidForSlot`'s generator branch (`:2002-2016`, which asks the selected branch).
+- Pin surface: `method:prelude::ItemsHost::item_default_component` (`fn item_default_component(&self, _: ItemKey, _: &str) -> Option<Tag>`), `method:RecipeSerializersRegistrar::register_recipe_type`, `handle:Registrar::register_raw_recipe_serializer`, `method:prelude::RecipesHost::recipes_of_type`, `method:prelude::RecipesHost::recipe_ingredient` - all stamped.
+- **Scope (honest subset):** the smoking half is carried: the RED slot selects the burn source and a food burns `nutrition * 800` units. The blasting half (`GeneratorRecipe`) is **not carried** in this slice: the port has no `ironfurnaces:generator` recipe type, no serializer and none of the jar's 8 `generator_blasting/*.json` files, so a blasting augment makes no burn here (`runtime::generator_raw_burn` returns 0 for it, the jar's branch with no recipe). The gate measured the type's registration as expressible at the pin; carrying it with its data and ingredient matching is a follow-up slice. No `blocked(<symbol>)`.
+
+### What changed
+
+Upstream: `getGeneratorBurn()` reads `AUGMENT_RED`: `getSmokingBurn(GENERATOR_FUEL)` for `ItemAugmentSmoking` (the item's `DataComponents.FOOD.nutrition * 800`, cached per item in `SMOKING_BURNS`), the matched `GeneratorRecipe`'s energy / 20 for `ItemAugmentBlasting`, else the fuel's `getBurnTime`. The GREEN rule divides or doubles afterwards; `isItemGeneratorFuel` and the slot rule repeat the same branch.
+
+This port:
+- `src/runtime.rs`: `smoking_burn(nutrition)` (`nutrition.max(0) * 800`) and `generator_raw_burn(cooking, fuel_time, nutrition)` - the RED family (the existing `Cooking` rule) picks the source: smoking -> the nutrition burn, blasting -> 0 (its recipe type is not carried), else the fuel's burn time. `generator_tick`'s second parameter is renamed `raw_burn` (it was `fuel_time`) since it is now any branch's units before the GREEN rule, and `GeneratorStep` gains `started` (the burn units the consumed fuel began with) so the flame's denominator is the whole burn, not what the first tick left.
+- `src/support.rs`: `food_nutrition(host, item)` reads the item's default `minecraft:food` component through `Host::item_default_component` and takes its `nutrition` (Int/Long/Double); `run_generator` reads the RED slot and computes the raw burn from it (the jar's `getGeneratorBurn`), and the generator fuel-slot rule admits exactly what that branch can burn (`IisItemValidForSlot`). The `GeneratorBurnTotal` key is saved from `step.started`.
+- `src/readout` (`/ironfurnaces info`): in generator mode `burn=` is the generator's own saved remaining/total in ticks (`GeneratorBurn`/`GeneratorBurnTotal` / 20), which is the harness's read of the smoking total.
+
+### Red then green
+
+- **Red 1 (fmt), hosted run 50087927140** (`ROUTE_DECISION backend=sengi kind=full runner_label=sengi-basic-4-ubuntu-2404`): `unit.log` -> `test result: FAILED. 79 passed; 3 failed` - `the_smoking_augment_burns_food_by_its_nutrition`, `the_generator_burns_food_by_nutrition_under_smoking_and_fuel_otherwise`, `smoked_beef_runs_the_generator_longer_than_plain_beef`, each `not yet implemented: 0.2.21: ...` + `EXIT:101`. (That run's e2e job failed early on the pre-existing XP take leg, `FAIL: the take awarded 0 points, want 1`, the 0.2.18 red-run flake; not this slice's leg.)
+- **Red 2 (fmt), hosted run 50090799603**: the ladder failed at `cargo fmt --check` on the new support lines, and the e2e failed on the first version of the new leg: `FAIL: the smoking-augmented generator refused beef: slot 306 reads {"ok":true,"ticks":5640}` - the leg had captured a `ctl wait` reply instead of the slot. Fixed: the leg asserts the burn total and the energy, never the (already-consumed) slot, and every `ctl wait` is redirected.
+- **Red 3 (the total), hosted run 50095428470**: ladder green (fmt/tests/clippy), e2e `FAIL: the smoking burn total is 2398 ticks, want 2400 (beef nutrition 3 * 800 / 20)` - the total was saved after the first tick had drained 2 ticks. Fixed at the source with `GeneratorStep::started`.
+- **Green, hosted run 50097850811** (`ROUTE_DECISION backend=sengi kind=full runner_label=sengi-basic-4-ubuntu-2404`): unit `test result: ok. 82 passed; 0 failed` `EXIT:0`, fmt/clippy `EXIT:0`, package step `EXIT:0` (rebuilt and `cmp` identical, `CHECK_EXIT=0`, `FITS_EXIT=0`), native-build `EXIT:0`, default e2e `PASS` + `EXIT:0`, inverted SELFTEST `EXIT:1`.
+
+### In-game assertion (quoted from the hosted run 50097850811, mirrored `e2e-human.log`)
+
+```
+  generator+smoking on beef: ironfurnaces iron 4 64 -2 burn=2240/2400 cook=0/0 input=none fuel=none output=none red=ironfurnaces:augment_smoking:1 green=none blue=ironfurnaces:augment_generator:1 xp=0.00 energy=3200
+  generator only on beef:    ironfurnaces iron 12 64 -2 burn=0/0 cook=0/0 input=none fuel=none output=none red=none green=none blue=ironfurnaces:augment_generator:1 xp=0.00 energy=0
+  burn total with smoking: 2400 (want 2400 = beef nutrition 3 * 800); energy 0 -> 3200, no-red 0 -> 0
+  the smoking augment burned beef by its nutrition (2400 total) while the same beef was refused without it
+```
+
+What it proves: the smoking augment in RED made the generator burn beef for **2400** units - raw beef's nutrition 3 x 800 - and fill the buffer (0 -> 3200 FE at the iron tier's 40 RF/tick), while the same beef in a generator furnace **without** a red augment was refused (burn 0/0, energy 0): the jar's two admission sets are disjoint and the RED slot selects them. **Measured correction to the dispatch's wording:** the RF per tick is the tier's either way; the red branch decides whether the item burns at all and how many burn units it carries, which is what the total reads.
+
+### Fail-capability
+
+`SELFTEST=1` now routes to `SELFTEST=generator-red` (the factory inversion keeps its named form). The hosted inverted leg ended
+`FAIL: SELFTEST generator-red: the inverted demand (no food burn) is false because the smoking branch works; the leg fails as required (selftest, must fail)` + `EXIT:1` (`e2e-selftest-1.log`).
+The inversion is discriminating: if the smoking branch regressed to no burn, the demand would hold and the leg would exit 0, turning the hosted inverted job red instead of accepting a broken product. The default leg's no-red furnace (energy 0) is the other control, and the red runs above are the fail-capable history of the new leg itself.
+
+### Ladder (hosted, `gh-slice.sh`)
+
+| Step | Result |
+|---|---|
+| route | `ROUTE_DECISION backend=sengi kind=full runner_label=sengi-basic-4-ubuntu-2404` (green run; the red runs were github after the managed runners filled) |
+| red unit | run 50087927140: `FAILED. 79 passed; 3 failed`, `EXIT:101` |
+| red fmt | run 50090799603: `fmt --check` `EXIT:1`; run 50095428470: ladder green |
+| red in game | run 50090799603: `FAIL: the smoking-augmented generator refused beef: slot 306 reads {"ok":true,"ticks":5640}` `EXIT:1`; run 50095428470: `FAIL: the smoking burn total is 2398 ticks, want 2400` `EXIT:1` |
+| unit | `test result: ok. 82 passed; 0 failed` `EXIT:0` |
+| fmt / clippy | `EXIT:0` / `EXIT:0` |
+| package | rebuilt and `cmp` identical, `CHECK_EXIT=0`, `FITS_EXIT=0` (`package-manifest.txt`) |
+| native-build | `EXIT:0` |
+| default e2e | `PASS: ...` + `EXIT:0` |
+| inverted SELFTEST=1 | `EXIT:1` (the generator-red inversion) |
+
+Visual: screenshots read-open 2 frame(s), sha256 0ce16a0ff0cb4bf353f10bbcd12b7fd596e526f21d29ac3c77041fc94c5b88cb a9c81c10501fdb9dfb856835f0402b174beb66a79a0ae4a30bf59c7f54658f09, verdict recorded, PNGs deleted
+CI: backend=sengi (ROUTE_DECISION backend=sengi kind=full runner_label=sengi-basic-4-ubuntu-2404); single backend: no other backend tried
+
+The two frames are the run's exported panel captures: the reopened panel lights only mode button 4 (comparator-subtract) warm yellow while the fresh default panel lights only button 0, agreeing with the parsed pixel lines (`lit=4` sample `4:ffd25a` / `lit=0` sample `0:ffd25a`); the three augment wells, the generator well and the factory grid are drawn. The PNGs were deleted locally after the verdict.
+
+### Package
+
+`ironfurnaces.hmod` **332,988 B**, SHA-256 `a93bdc4744ffb8ea6a9ef18ad4ec0a72971d3643a042457b79113b0edb6f24ab`, no packed `Cargo.lock`; built by the hosted workflow (its package step rebuilt it and `cmp` found no difference; `CHECK_EXIT=0`, `FITS_EXIT=0`) and deployed to the port root by `gh-slice.sh mirror` (`package-deployed.txt`). Not published by this job (the orchestrator publishes).
+
+### Coverage (updated)
+
+| Family (jar) | Result |
+|---|---|
+| red slot smoking on the generator: food burns nutrition x 800 | tested hosted (`burn total 2400` for beef, energy rose; the no-red furnace refused it) |
+| red slot empty/other: the fuel's burn time | tested hosted (every earlier generator leg still burns coal) |
+| red slot blasting on the generator: the mod's `GeneratorRecipe` | not carried (no recipe type, serializer or `generator_blasting` data in this port; the branch makes no burn - the gate measured registration as expressible, a follow-up slice) |
+| green speed/fuel on the smoking burn | unit-tested (`generator_burn` table; the same rule as every branch) |
+| factory / generator augment modes | tested in 0.2.19/0.2.20 (unchanged) |
+| vibranium / unobtainium recipes (4) | `blocked(no-parent-surface)` (unchanged) |
+
+`## Upstream defects fixed`: none found in this slice; the jar's smoking branch is internally consistent (its per-item `SMOKING_BURNS` cache is reproduced at item granularity by the pin's item-level component read).
+
+### Build artefact cleanup
+
+No local build ran this slice (hosted only), so no local export cache or version dir was created: `ports/ironfurnaces/target/` does not exist and `~/.cache/horizon-e2e/7ec3f5b/ironfurnaces` was never made. The two screenshot PNGs mirrored from run 50097850811 (reopened-panel.png, default-panel.png) were read-open, hashed and deleted after the verdict. The delivered `ironfurnaces.hmod` and the evidence logs are kept.
+
+## Next slice
+
+Family: **the blasting half of the generator's red slot (`GeneratorRecipe`)** - gap line: this section's coverage row "red slot blasting on the generator: the mod's GeneratorRecipe | not carried". The gate measured it expressible: `Registrar::register_recipe_type` + `Registrar::register_raw_recipe_serializer` declare `ironfurnaces:generator`, `recipes_of_type` publishes each recipe's JSON, and `recipe_ingredient` + an ingredient test match the fuel. It needs the jar's 8 `generator_blasting/*.json` files carried into `data/ironfurnaces/recipe/` (26.3's loader reads a mod type through its registered serializer, so their `{energy, ingredient}` shape is ours to decode). In-game assertion: a generator furnace with the blasting augment in RED and an iron ingot in slot 6 reads a burn total of the recipe's energy / 20 while the same ingot with no red augment reads 0 (it is no fuel), parsed from `/ironfurnaces info`, with `SELFTEST=generator-blasting` inverting it. Cheaper alternative: the factory-mode comparator slot set (7..18 tier-gated, `BlockIronFurnaceBase.java:305-343`), a parsed redstone-wire assertion with no new API.
