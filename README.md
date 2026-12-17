@@ -1,30 +1,50 @@
 # Iron Furnaces → Horizon
 
 Iron Furnaces **4.3.2** (`ironfurnaces-neoforge-1.21.1-4.3.2.jar`, Apache-2.0)
-ported to Horizon as **one native SDK package** (`.hmod`, mod API `0.2`), version **0.2.7**.
-Pins: SDK nightly `0a875da91dbb0fdcb7ba8c42c11341aa229af51a`, horizon-mixins
+ported to Horizon as **one native SDK package** (`.hmod`, mod API `0.2`), version **0.2.21**.
+Pins: Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19`, horizon-mixins
 `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, game 26.3.
 
-The eight fuel furnaces — copper, iron, gold, diamond, emerald, obsidian,
-crystal, netherite — smelt with fuel at their upstream speed, open a furnace panel with the same
-three slots (input / fuel / output) plus the settings GUI, show the lit state, and upgrade in place
-with the tier-upgrade items. The settings GUI is this port's declared **client** extra half on a
-`machines` ledger row. `notes.md` has the behaviour table, the hooks, the
+The twelve fuel furnaces smelt with fuel at their upstream speed, open a furnace panel with the same
+three smelting slots (input / fuel / output) plus the jar's red/green/blue augment slots, the
+generator's fuel slot, the factory's six inputs and six outputs and the
+settings GUI, show the lit state, store the experience
+each smelt leaves (awarded on take, dropped on break), and upgrade in place
+with the tier-upgrade items. Hoppers reach them as the jar's placement defaults do: the top face
+feeds the input and fuel, the bottom face gives the output and the sides feed fuel - augment and
+factory slots are never automated. A blasting or smoking augment in the red slot makes the furnace
+match that cooking family's recipes instead of plain smelting; in the green slot the speed augment
+halves the cook time (and quarters the burn) while the fuel augment raises it by a quarter and
+doubles the burn. A generator augment in the blue slot turns the furnace into a fuel generator: the
+fuel in its own slot becomes FE in the block's energy buffer (the energy capability) at the tier's
+RF per tick, stopping at capacity; with the smoking augment in the red slot it burns food by its
+nutrition instead of the fuel's burn time (the blasting augment's own generator recipes are not
+carried). A factory augment in the blue slot runs the furnace's parallel
+factory slots from that buffer: the energy tier's two, four or six slots each cook their own input
+on their own recipe and total, at `cookingTime * 20` FE per item, charged from a generator furnace
+beside it through the energy capability. The settings GUI is this port's declared **client** extra
+half on a `machines` ledger row. `notes.md` has the behaviour table, the hooks, the
 deviations and the verification (`## Migration to the SDK format` is the 0.2.0
 recipe and its traps); `FINDINGS.md` has the upstream analysis;
 `ports/_shared/carry-work/ironfurnaces/SOURCE.md` has the jar provenance.
 
 ## Layout
 
-- `horizon-mod.toml` — the only manifest and identity: `id`, `version = "0.2.7"`,
+- `horizon-mod.toml` — the only manifest and identity: `id`, `version = "0.2.21"`,
   `api = "0.2"`, `side = "both"`, `capabilities = ["registries"]`, `[native]` pins.
 - `Cargo.toml` — one crate; its only dependency is `horizon-mod-api` from the fetched
   `.horizon/sdk/` (never packed).
 - `src/lib.rs` — the one `#[mod_api::horizon_mod] impl Hooks` and the `Furnace` Part.
-- `src/support.rs` — the game glue: the block entity type, the three-slot container, the tick,
-  the upgrade click and `/ironfurnaces info`.
-- `src/runtime.rs` — the pure smelting/fuel/upgrade rules, byte-identical to the 0.1.0 file.
-- `src/screen.rs` — the pure settings-GUI layout, button hit test and mode/subtract write rules.
+- `src/support.rs` — the game glue: the block entity type, the nineteen-slot container (three
+  smelting slots + red/green/blue augment slots + the generator's fuel slot + the factory's six
+  inputs and six outputs) with the jar's per-face automation access
+  (top feeds input and fuel, bottom gives the output, sides feed fuel; augments and factory
+  slots never automated), the menu's augment/factory slot rules, the energy pull between
+  furnaces, the tick, the upgrade click and `/ironfurnaces info`.
+- `src/runtime.rs` — the pure smelting/fuel/upgrade rules, the red augment's recipe family,
+  the generator's RF/burn rules and the factory's active range, FE cost and per-slot tick.
+- `src/screen.rs` — the pure settings-GUI layout (176x216: the furnace panel plus the factory
+  grid), button hit test and mode/subtract write rules.
 - `assets/`, `data/` — the carried content (the jar's assets, the 26.3 data, the block/item
   declarations, the `c:` tags the recipes need).
 - `tools/e2e.sh` — the fail-capable in-game scenario (The End arena), for a launcher-built game.
@@ -36,21 +56,20 @@ The retired `.hnmod` layout (`mixins/`, `content/`, `compatibility.json`, `tools
 
 ## Commands
 
-Every step runs through the campaign slot registry, from the campaign root:
+The slice pipeline is hosted (Tier G primary), from the campaign root:
 
 ```sh
-ports/tools/build-slot.sh run --job ironfurnaces-sdk --port ports/ironfurnaces --step test -- \
-    bash -c 'cd ports/ironfurnaces && CARGO_INCREMENTAL=0 cargo test --offline'
-ports/tools/build-slot.sh run --job ironfurnaces-sdk --port ports/ironfurnaces --step build -- \
-    bash -c 'cd ports/ironfurnaces && rm -f Cargo.lock && cargo horizon-mod build'
-cargo horizon-mod check ironfurnaces.hmod        # from the port
-cargo horizon-mod fits ironfurnaces.hmod --build nightly
+bash ports/tools/gh-slice.sh prepare ironfurnaces   # test/github-actions-ironfurnaces
+bash ports/tools/gh-slice.sh dispatch ironfurnaces  # prints RUN_ID
+bash ports/tools/gh-slice.sh watch-bg ironfurnaces <run-id>
+bash ports/tools/gh-slice.sh await ironfurnaces <run-id>
+bash ports/tools/gh-slice.sh mirror ironfurnaces <run-id>
 ```
 
-Compile steps forward to the second build machine automatically — do **not** set
-`BUILD_LOCAL=1` (the runner syncs the port there and pulls the evidence back).
-The game leg uses `ports/tools/launcher-game.sh run ironfurnaces`, which exports
-`GAME`/`CTL`/`CONTROL_GAME` and an `E2E_TMP` under `~/.cache/horizon-e2e` (never `/tmp`).
+Local commands for development only (never as the acceptance leg):
+`CARGO_INCREMENTAL=0 cargo test --offline`, `rm -f Cargo.lock && cargo horizon-mod build`,
+`cargo horizon-mod check ironfurnaces.hmod`, `cargo horizon-mod fits ironfurnaces.hmod --build <40-hex pin>`.
+The former `build-slot.sh`/`remote-slot.sh` registry is an exit-77 stub (scripts-ghonly, 2026-12-15).
 
 The harness readouts are `/ironfurnaces info <x> <y> <z>` and
 `/ironfurnaces upgrade <x> <y> <z> <steps>` (send them with
