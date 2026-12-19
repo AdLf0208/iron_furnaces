@@ -10,7 +10,7 @@ grey). So the picture itself says which mode the panel was drawn in — that is 
 **Panel units are not screen pixels.** `horizon-ctl ui` reports `gui_size` in GUI-scaled
 units (427x240 on this machine) while `ctl screenshot` writes physical pixels (1280x720),
 so the panel is drawn at `scale = frame_width / gui_size_width` (2.998 here) from the
-origin `((frame - 176*scale)/2, (frame - 166*scale)/2)`. Sampling the GUI coordinates
+origin `((frame - 176*scale)/2, (frame - 216*scale)/2)`. Sampling the GUI coordinates
 directly reads a completely different part of the screen — which is exactly the mistake
 the first attempt made.
 
@@ -42,7 +42,7 @@ except ImportError:  # pragma: no cover
 
 # Panel geometry, mirroring src/screen.rs.
 PANEL_W = 176.0
-PANEL_H = 166.0
+PANEL_H = 216.0
 MODE_RECTS = [(100.0, 20.0), (118.0, 20.0), (136.0, 20.0), (154.0, 20.0), (100.0, 52.0)]
 # Sample offsets inside a button, away from the numeral drawn at (+4, +2).
 SAMPLE_OFFSETS = [(dx, dy) for dx in (3.0, 6.0, 9.0) for dy in (10.0, 11.0)]

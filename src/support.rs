@@ -2,8 +2,9 @@
 //!
 //! [`crate::runtime`] is the pure truth: the tier table, the cook and burn scaling and the
 //! furnace tick, with its tests. This module is the only place that reads the game and writes it
-//! back: the block entity declaration, its three-slot container, one server tick, the tier-upgrade
-//! click and the `/ironfurnaces info` readout.
+//! back: the block entity declaration, its nineteen-slot container, one server tick (the
+//! furnace, generator and factory branches), the tier-upgrade click and the `/ironfurnaces info`
+//! readout.
 //!
 //! The retired `.hnmod`'s `support.rs` and its eight per-hook helper files are folded in here; the
 //! mapping is in `notes.md` under `## Migration to the SDK format`.
@@ -13,13 +14,17 @@ use std::sync::{LazyLock, Mutex, OnceLock};
 
 use mod_api::{
     BlockEntityRef, BlockEntityTickEvent, BlockFace, BlockState, BlockUpdateFlags, Command,
-    CommandArgumentValue, CommandInvocation, CommandSource, Compound, Direction, Flow, GameMode,
-    Hand, Host, HostSide, HostTransaction, ITEMS, Identifier, InteractionResult, ItemPlace,
-    ItemResource, ItemStack, LevelHost, LevelRef, ModContainer, NeighbourUpdate, RecipeInput,
-    RecipeMatch, Registrar, RunModCommandEvent, ServerHost, Tag, Text,
+    CommandArgumentValue, CommandInvocation, CommandSource, Compound, Direction, ENERGY, Flow,
+    GameMode, Hand, Host, HostSide, HostTransaction, ITEMS, Identifier, InteractionResult,
+    ItemPlace, ItemResource, ItemStack, LevelHost, LevelRef, MenuContainer, ModContainer,
+    NeighbourUpdate, RecipeInput, RecipeMatch, Registrar, RunModCommandEvent, ServerHost, Tag,
+    Text, move_energy,
 };
 
-use crate::runtime::{FUEL, INPUT, OUTPUT, SLOTS, State, Tick, Tier, UPGRADES, upgrade_target};
+use crate::runtime::{
+    FACTORY_INPUT, FACTORY_OUTPUT, FUEL, GENERATOR_FUEL, INPUT, OUTPUT, State, Tick, Tier,
+    UPGRADES, upgrade_target,
+};
 
 /// The vanilla `furnace` class every tier block uses as its template.
 const VANILLA_FURNACE: &str = "minecraft:furnace";
@@ -27,8 +32,32 @@ const VANILLA_FURNACE: &str = "minecraft:furnace";
 /// It carries the same three container slots and four flame/arrow data slots as the vanilla
 /// furnace menu, plus two data slots that tell the drawn settings GUI the mode and subtract.
 const SETTINGS_MENU: &str = "ironfurnaces:furnace_settings";
-/// The menu's data slots: flame (2), arrow (2), redstone mode and subtract.
-const SETTINGS_DATA_SLOTS: usize = 6;
+/// The menu's data slots: flame (2), arrow (2), the mode, subtract and auto-split, then the
+/// factory's six cook counters and six totals (`data[7 + i]`, `data[13 + i]`).
+const SETTINGS_DATA_SLOTS: usize = 19;
+/// The jar's generator recipe type and serializer id (`Registration.GENERATOR_ID`):
+/// `ironfurnaces:generator_blasting`. Its files live in
+/// `data/ironfurnaces/recipe/generator_blasting/` as `{energy, ingredient}`.
+const GENERATOR_RECIPE_TYPE: &str = "ironfurnaces:generator_blasting";
+
+/// The jar's augment slot indexes (`BlockIronFurnaceTileBase.java:80-82`): red, green, blue.
+const AUGMENT_RED: usize = 3;
+const AUGMENT_GREEN: usize = 4;
+const AUGMENT_BLUE: usize = 5;
+/// The container's slots: input, fuel, output, the three augment slots, the generator's fuel,
+/// then the factory's six inputs and six outputs (`super(tileentitytypeIn, pos, state, 19)`).
+const CONTAINER_SLOTS: usize = crate::runtime::CONTAINER_SLOTS;
+/// The jar's six augment items (`items/augments/`), each with the slot colour that accepts it
+/// (`SlotIronFurnaceAugment{Red,Green,Blue}.mayPlace`): red takes blasting/smoking, green takes
+/// speed/fuel, blue takes factory/generator.
+const AUGMENTS: [(&str, usize); 6] = [
+    ("ironfurnaces:augment_blasting", AUGMENT_RED),
+    ("ironfurnaces:augment_smoking", AUGMENT_RED),
+    ("ironfurnaces:augment_speed", AUGMENT_GREEN),
+    ("ironfurnaces:augment_fuel", AUGMENT_GREEN),
+    ("ironfurnaces:augment_factory", AUGMENT_BLUE),
+    ("ironfurnaces:augment_generator", AUGMENT_BLUE),
+];
 /// The two items of `AbstractFurnaceBlockEntity`'s wet-sponge branch (input and fuel).
 const WET_SPONGE: &str = "minecraft:wet_sponge";
 const BUCKET: &str = "minecraft:bucket";
@@ -47,7 +76,7 @@ impl Contents {
     /// Three empty slots and a fresh state: what a freshly created replacement holds.
     fn empty() -> Self {
         Self {
-            items: vec![None; SLOTS],
+            items: vec![None; CONTAINER_SLOTS],
             state: State::default(),
         }
     }
@@ -182,19 +211,120 @@ fn queued() -> std::sync::MutexGuard<'static, Queued<Contents>> {
 // ---------------------------------------------------------------------------
 
 /// Declare what the game answers for the twelve blocks: one block entity type holding all of them,
-/// the Part that ticks it, and the three-slot furnace container on every tier.
+/// the Part that ticks it, the furnace container and the energy buffer on every tier.
 pub fn declare(r: &mut dyn Registrar) {
     let names = bare_names();
+    // The generator's own recipe type and its object-preserving serializer
+    // (`Registration.java:128` GENERATOR_ID = "generator_blasting", `:136` the type, `:142` the
+    // serializer). The engine publishes each carried recipe file's JSON through
+    // `recipes_of_type` and never matches this type itself: the generator branch does.
+    r.register_recipe_type(GENERATOR_RECIPE_TYPE);
+    r.register_raw_recipe_serializer(GENERATOR_RECIPE_TYPE, GENERATOR_RECIPE_TYPE);
     let kind = r.block_entity_type("furnace").blocks(&names).build();
     for tier in Tier::ALL {
         let block = r.block_key(tier.block_id());
         r.block_container(&block, container());
+        // The generator augment's FE buffer (NeoForge's `Capabilities.Energy.BLOCK`): the
+        // amount is the block entity's saved `energy` int, which the tick writes.
+        r.block_energy(&block, energy_buffer(tier));
     }
     // `block_entity_part` attaches the Part to every block of the type, so a `block_part`
     // per block here would attach it twice and the game refuses a duplicate
     // ("attached twice, by ironfurnaces and ironfurnaces").
     r.block_entity_part(&kind, crate::Furnace)
         .expect("the furnaces' Part attaches to the type this mod just declared");
+    // The augment slots live in the furnace's own menu, so their rule is a menu Part.
+    r.menu_part(SETTINGS_MENU, AugmentSlots);
+}
+
+/// The energy buffer the generator fills and the factory drains, as the jar declares it per
+/// furnace tier (`getCapacityFromTier`, `BlockIronFurnaceTileBase.java:1180-1186`). Upstream sets
+/// the transfer limits per mode inside the tick: the factory accepts FE (`:838-843`: maxReceive =
+/// capacity, maxExtract = 0) and the generator gives it (`:929-934`, the mirror). One static
+/// declaration cannot switch with the mode, so both directions are declared on every face and
+/// the mode's tick decides which one it uses - a recorded deviation from the jar's per-mode
+/// limits. The amount lives in the saved `energy` int.
+fn energy_buffer(tier: Tier) -> mod_api::ModEnergyBuffer {
+    mod_api::ModEnergyBuffer {
+        capacity: tier.energy_capacity(),
+        max_insert: tier.energy_capacity(),
+        max_extract: tier.energy_capacity(),
+        insert_faces: [true; 6],
+        extract_faces: [true; 6],
+    }
+}
+
+/// The furnace menu's augment-slot rules: attached to the furnace's own menu type alone, it
+/// refuses an augment of the wrong colour and limits an augment slot to one item.
+pub struct AugmentSlots;
+
+#[mod_api::horizon_part]
+impl mod_api::MenuPart for AugmentSlots {
+    fn menu_slot_rules(&self, host: &dyn Host, event: &mut mod_api::MenuSlotRulesEvent<'_>) {
+        let item = event.stack.item().id(host);
+        let mut max_stack = event.max_stack;
+        if !augment_rule(event.slot, &item, &mut max_stack) {
+            event.may_place = false;
+        }
+        // The generator's fuel slot (6) is the jar's `IisItemValidForSlot` generator branch:
+        // only while the generator augment sits in BLUE, and only for an item the selected RED
+        // branch can burn (fuel burn time, food nutrition or the GeneratorRecipe). The context
+        // is the menu's own read-only slot snapshot, so the blue and red slots are readable.
+        if event.slot == GENERATOR_FUEL {
+            let blue = event
+                .context
+                .slot(MenuContainer::Main, AUGMENT_BLUE)
+                .map_or(crate::runtime::Blue::Furnace, |stack| {
+                    let id = stack.item().id(host);
+                    crate::runtime::blue(Some(id.as_str()))
+                });
+            let red = event
+                .context
+                .slot(MenuContainer::Main, AUGMENT_RED)
+                .map(|stack| stack.item().id(host));
+            let fuel_time = host
+                .item_burn_time(event.stack.item())
+                .map_or(0, |ticks| ticks.max(0) as u32);
+            let nutrition = food_nutrition(host, event.stack.item());
+            let cooking = crate::runtime::cooking(red.as_deref());
+            let recipe_energy = match cooking {
+                crate::runtime::Cooking::Blasting => blasting_energy(host, event.stack),
+                _ => None,
+            };
+            let raw_burn =
+                crate::runtime::generator_raw_burn(cooking, fuel_time, nutrition, recipe_energy);
+            if !crate::runtime::generator_fuel_fits(blue, raw_burn) {
+                event.may_place = false;
+            }
+        }
+        // The factory's slots (`IisItemValidForSlot`, `BlockIronFurnaceTileBase.java:2025-2050`):
+        // an input takes only a cooking item on the tier's active slots, an output takes nothing.
+        if let Some(index) = FACTORY_INPUT.iter().position(|slot| *slot == event.slot) {
+            let tier = furnace_tier(host, event.context.pos);
+            let active =
+                tier.is_some_and(|tier| crate::runtime::factory_range(tier).contains(&index));
+            let red = event
+                .context
+                .slot(MenuContainer::Main, AUGMENT_RED)
+                .map(|stack| stack.item().id(host));
+            let has_recipe = host.level(host.dimension()).is_some_and(|level| {
+                cooking_recipe(host, level, event.stack, red.as_deref()).is_some()
+            });
+            if !active || !has_recipe {
+                event.may_place = false;
+            }
+        }
+        if FACTORY_OUTPUT.contains(&event.slot) {
+            event.may_place = false;
+        }
+        event.max_stack = max_stack;
+    }
+}
+
+/// The tier furnace a menu's block at `pos` is, when the menu belongs to one.
+fn furnace_tier(host: &dyn Host, pos: Option<[i32; 3]>) -> Option<Tier> {
+    let level = host.level(host.dimension())?;
+    Tier::from_block(&level.block(host, pos?)?.id(host))
 }
 
 /// The block ids' bare names, as `block_entity_type(..).blocks(..)` takes them: the type's id is
@@ -209,24 +339,44 @@ fn bare_names() -> Vec<&'static str> {
         .collect()
 }
 
-/// Input, fuel and output, reachable from every face, shown on the mod's own furnace panel: the
-/// same three slots and ids as the vanilla furnace menu, with the settings GUI drawn over them.
+/// The furnace's `WorldlyContainer` as the jar declares it: `placeConfig()`
+/// (`BlockIronFurnaceTileBase.java:2150-2161`) gives DOWN the output face, UP the
+/// input+fuel face and the four sides the fuel face, and `IgetSlotsForFace`
+/// (`:1926-1955`) maps those modes to `{2}`, `{0,1}` and `{1}`. `ModContainer` orders
+/// the faces down, up, north, south, west, east. The augment slots 3-5, the generator's
+/// fuel slot 6 and the factory's slots 7-18 are never listed, so no hopper or pipe can reach
+/// them - the player's menu is their only way in (`IisItemValidForSlot` refuses them too).
+/// The generator's and factory's own face maps (`:1944-1948`, `:1943`) switch with the mode and
+/// are not expressible in one static declaration; recorded in notes.md. The mod's own menu
+/// shows all nineteen.
 fn container() -> ModContainer {
-    let all = vec![INPUT, FUEL, OUTPUT];
     ModContainer {
-        slots: SLOTS,
+        slots: CONTAINER_SLOTS,
         faces: [
-            all.clone(),
-            all.clone(),
-            all.clone(),
-            all.clone(),
-            all.clone(),
-            all,
+            vec![OUTPUT],
+            vec![INPUT, FUEL],
+            vec![FUEL],
+            vec![FUEL],
+            vec![FUEL],
+            vec![FUEL],
         ],
         inputs: vec![INPUT, FUEL],
         outputs: vec![OUTPUT],
         menu: Some(SETTINGS_MENU.to_owned()),
     }
+}
+
+/// Whether `item` may sit in container slot `slot`: the three augment slots take only their own
+/// colour family, one item each (`SlotIronFurnaceAugment{Red,Green,Blue}.mayPlace` and
+/// `getMaxStackSize()` = 1); every other slot is the menu engine's own rule.
+pub fn augment_rule(slot: usize, item: &str, max_stack: &mut u32) -> bool {
+    if !(AUGMENT_RED..=AUGMENT_BLUE).contains(&slot) {
+        return true;
+    }
+    *max_stack = 1;
+    AUGMENTS
+        .iter()
+        .any(|(augment, colour)| *augment == item && *colour == slot)
 }
 
 // ---------------------------------------------------------------------------
@@ -273,11 +423,13 @@ pub fn tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
     let Some(level) = host.level(dimension) else {
         return;
     };
-    // The container declares three slots and the menu six data slots: four for the flame and
-    // arrow, then the mode and subtract the drawn settings GUI highlights. A block entity made
-    // before a slot count changed is padded rather than indexed out of bounds.
-    if event.entity.items.len() < SLOTS {
-        event.entity.items.resize(SLOTS, None);
+    // The container declares nineteen slots (three smelting, three augments, the generator's
+    // fuel, six factory inputs and six factory outputs) and the menu nineteen data slots: four
+    // for the flame and arrow, the mode/subtract/auto-split the drawn settings GUI highlights,
+    // and the factory's six cook counters and six totals. A block entity made before a slot
+    // count changed is padded rather than indexed out of bounds.
+    if event.entity.items.len() < CONTAINER_SLOTS {
+        event.entity.items.resize(CONTAINER_SLOTS, None);
     }
     if event.entity.data.len() < SETTINGS_DATA_SLOTS {
         event.entity.data.resize(SETTINGS_DATA_SLOTS, 0);
@@ -299,14 +451,54 @@ pub fn tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
     else {
         return;
     };
+    // The RED augment, read once for the block state and the recipe family: `getStateType()`
+    // (`BlockIronFurnaceTileBase.java:1642-1651`) writes TYPE from it every 24 ticks in every
+    // branch (`:333-335` furnace, `:897-899` factory, `:1008-1010` generator, `:1156-1158` its
+    // second place). The property write is a no-op when it already holds the value (the pin's
+    // contract, the same guard `sync_lit` relies on), so the jar's cadence needs no clock read.
+    let red_augment = event
+        .entity
+        .items
+        .get(AUGMENT_RED)
+        .and_then(|slot| slot.as_ref())
+        .map(|stack| stack.item().id(&*host));
+    let _ = host.set_block_property(
+        pos,
+        "type",
+        crate::runtime::state_type(red_augment.as_deref()),
+    );
+    // The BLUE augment selects the mode (`isFurnace`/`isFactory`/`isGenerator`,
+    // `BlockIronFurnaceTileBase.java:2165-2175`): a generator turns fuel into FE, a factory
+    // cooks its parallel slots out of FE, and the smelting branch below does not run at all in
+    // either (the jar's `else if` chain, `:835`/`:927`/`:1017`).
+    let blue_augment = event
+        .entity
+        .items
+        .get(AUGMENT_BLUE)
+        .and_then(|slot| slot.as_ref())
+        .map(|stack| stack.item().id(&*host));
+    match crate::runtime::blue(blue_augment.as_deref()) {
+        crate::runtime::Blue::Generator => {
+            run_generator(&mut *host, level, pos, tier, event);
+            return;
+        }
+        crate::runtime::Blue::Factory => {
+            run_factory(&mut *host, level, pos, tier, event);
+            return;
+        }
+        crate::runtime::Blue::Furnace => {}
+    }
     let before = read_state(&event.entity.nbt);
 
+    // The RED augment slot also selects the cooking recipe family (upstream `checkRecipeType`,
+    // `BlockIronFurnaceTileBase.java:220-237`): blasting or smoking while its augment sits
+    // there, plain smelting otherwise.
     let recipe = event
         .entity
         .items
         .get(INPUT)
         .and_then(|slot| slot.as_ref())
-        .and_then(|stack| smelting(&*host, level, stack));
+        .and_then(|stack| cooking_recipe(&*host, level, stack, red_augment.as_deref()));
     let recipe_time = recipe.as_ref().map(|matched| matched.processing_time);
     let result = recipe.as_ref().map(|matched| matched.output.clone());
 
@@ -337,6 +529,16 @@ pub fn tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
         .items
         .get(INPUT)
         .is_some_and(|slot| slot.as_ref().is_some_and(|stack| stack.count() > 0));
+    // The GREEN augment slot: speed halves the cook time while fuel raises it by a quarter
+    // and doubles the burn (`getCookTime`, `BlockIronFurnaceTileBase.java:239-254`, and the
+    // burn at `:1076-1092`).
+    let green_augment = event
+        .entity
+        .items
+        .get(AUGMENT_GREEN)
+        .and_then(|slot| slot.as_ref())
+        .map(|stack| stack.item().id(&*host));
+    let green = crate::runtime::green(green_augment.as_deref());
 
     let mut state = before;
     let step = crate::runtime::tick(
@@ -347,17 +549,39 @@ pub fn tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
             recipe_time,
             fuel_time,
             output_ok,
+            green,
         },
     );
 
     if step.consume_fuel {
-        consume_fuel(&mut *host, level, pos, &mut event.entity.items);
+        consume_fuel(&mut *host, level, pos, &mut event.entity.items, FUEL);
     }
-    if step.smelt
-        && let Some(result) = &result
-    {
-        smelt_one(&mut *host, &mut event.entity.items, result);
+    if step.smelt {
+        if let Some(result) = &result {
+            smelt_one(&mut *host, &mut event.entity.items, result);
+        }
+        // Upstream's `setRecipeUsed` (`BlockIronFurnaceTileBase.java:2081-2085`) counts each
+        // completed smelt; its experience is kept here in hundredths and awarded on take/break.
+        if let Some(matched) = &recipe {
+            let stored = int(&event.entity.nbt, KEY_EXPERIENCE);
+            set_int(
+                &mut event.entity.nbt,
+                KEY_EXPERIENCE,
+                xp_after_smelt(stored, matched.experience),
+            );
+        }
     }
+    // The result left the furnace (the player took it from the menu, or a hopper pulled it):
+    // release the stored experience where the furnace stands, as upstream does when the result
+    // slot is taken (`SlotIronFurnace.java:67`). The `menu_slot_take` hook does not reach a mod
+    // in this build (measured in run 49774068003: the take left `xp=1.00` stored), so the tick
+    // observes the emptied slot instead, which covers a hopper pull as well.
+    let output_empty = event
+        .entity
+        .items
+        .get(OUTPUT)
+        .is_none_or(|slot| slot.is_none());
+    release_experience(&mut *host, level, pos, &mut event.entity.nbt, output_empty);
 
     write_state(&mut event.entity.nbt, state);
     // The vanilla furnace menu's data slots: the flame's two and the arrow's two.
@@ -370,18 +594,626 @@ pub fn tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
     // cannot resolve this block entity from its position, so it reads the mirror instead.
     let mode = int(&event.entity.nbt, KEY_REDSTONE_MODE);
     let subtract = int(&event.entity.nbt, KEY_REDSTONE_SUBTRACT);
+    let auto_split = int(&event.entity.nbt, KEY_AUTO_SPLIT);
     event.entity.data[4] = mode;
     event.entity.data[5] = subtract;
-    publish_signal(&mut *host, level, pos, &event.entity.items, mode, subtract);
+    event.entity.data[6] = auto_split;
+    // The comparator counts the jar's furnace slots [0,1,2] only (`BlockIronFurnaceBase.java:
+    // 305-343`), so the augment slots never change the strength.
+    publish_signal(
+        &mut *host,
+        level,
+        pos,
+        &event.entity.items[..=OUTPUT],
+        mode,
+        subtract,
+    );
 }
 
-/// The smelting recipe for `stack`, through the game's own matcher (a data pack's smelting recipe
-/// included).
-fn smelting(host: &dyn Host, level: LevelRef, stack: &ItemStack) -> Option<RecipeMatch> {
-    static SMELTING: OnceLock<Option<Identifier>> = OnceLock::new();
-    let kind = SMELTING
-        .get_or_init(|| Identifier::parse("minecraft:smelting").ok())
-        .as_ref()?;
+/// The saved generator burn in twentieths of a tick (the jar's `generatorBurn` is a tick count in
+/// a double), the total the current fuel started with (the flame's denominator), and the FE
+/// buffer - which is the energy capability's own saved key, `energy`, an int.
+const KEY_GENERATOR_BURN: &str = "GeneratorBurn";
+const KEY_GENERATOR_BURN_TOTAL: &str = "GeneratorBurnTotal";
+const KEY_ENERGY: &str = "energy";
+
+/// An item's food nutrition from its default `minecraft:food` component, 0 when it is no food.
+/// The pin's `item_default_component` reads the item prototype (a stack's patched component is
+/// not read), which is the same granularity as the jar's per-item `SMOKING_BURNS` cache.
+fn food_nutrition(host: &dyn Host, item: mod_api::ItemKey) -> i32 {
+    let Some(Tag::Compound(food)) = host.item_default_component(item, "minecraft:food") else {
+        return 0;
+    };
+    match food.get(&"nutrition".into()) {
+        Some(Tag::Int(value)) => *value,
+        Some(Tag::Long(value)) => i32::try_from(*value).unwrap_or(0),
+        Some(Tag::Double(bits)) => f64::from_bits(*bits) as i32,
+        _ => 0,
+    }
+}
+
+/// The FE a `ironfurnaces:generator_blasting` recipe declares for `stack`, from the recipes in
+/// force: the jar's `getRecipeGeneratorBlasting` (`BlockIronFurnaceTileBase.java:215-217`),
+/// which is `null` when nothing matches. The engine publishes a mod type's file JSON through
+/// `recipes_of_type`; the ingredient is normalized from the file's vanilla object form to the
+/// text `Host::recipe_ingredient` reads, then tested as `Ingredient.test`.
+fn blasting_energy(host: &dyn Host, stack: &ItemStack) -> Option<u32> {
+    for recipe in host.recipes_of_type(GENERATOR_RECIPE_TYPE).iter() {
+        let json = recipe.json.as_ref();
+        let Some(text) = json.get("ingredient").and_then(ingredient_text) else {
+            continue;
+        };
+        let Ok(Some(ingredient)) = host.recipe_ingredient(&text) else {
+            continue;
+        };
+        if ingredient.test(host, stack) {
+            let energy = json.get("energy").and_then(|value| value.as_u64());
+            return Some(u32::try_from(energy.unwrap_or(0)).unwrap_or(u32::MAX));
+        }
+    }
+    None
+}
+
+/// An ingredient as `Host::recipe_ingredient` reads it: one bare item id, a `#tag`, or a list
+/// of those. Recipe files write vanilla's object form (`{"item": …}` / `{"tag": …}`), which the
+/// host refuses, so flatten it to the text it takes.
+fn ingredient_text(json: &mod_api::serde_json::Value) -> Option<String> {
+    use mod_api::serde_json::Value;
+    fn one(value: &Value) -> Option<Value> {
+        match value {
+            Value::String(_) => Some(value.clone()),
+            Value::Object(fields) => match (fields.get("item"), fields.get("tag")) {
+                (Some(item), _) => Some(item.clone()),
+                (None, Some(Value::String(tag))) => Some(Value::String(format!("#{tag}"))),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    match json {
+        Value::Array(entries) => {
+            let items: Vec<Value> = entries.iter().filter_map(one).collect();
+            if items.is_empty() {
+                None
+            } else {
+                Some(Value::Array(items).to_string())
+            }
+        }
+        other => one(other).map(|value| value.to_string()),
+    }
+}
+
+/// One server tick of the generator mode (`BlockIronFurnaceTileBase.java:927-1015`), the branch a
+/// generator augment in BLUE selects: burn the fuel in the generator slot into the FE buffer the
+/// block declares, stop at capacity, and light while burning.
+fn run_generator(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: [i32; 3],
+    tier: Tier,
+    event: &mut BlockEntityTickEvent<'_>,
+) {
+    let entity = &mut *event.entity;
+    let green = crate::runtime::green(
+        entity
+            .items
+            .get(AUGMENT_GREEN)
+            .and_then(|slot| slot.as_ref())
+            .map(|stack| stack.item().id(&*host))
+            .as_deref(),
+    );
+    // The RED slot selects the burn source (`getGeneratorBurn`, `:412-436`): the fuel's burn
+    // time, a food's nutrition under the smoking augment, or the matched GeneratorRecipe's
+    // energy / 20 under blasting.
+    let red = entity
+        .items
+        .get(AUGMENT_RED)
+        .and_then(|slot| slot.as_ref())
+        .map(|stack| stack.item().id(&*host));
+    let (fuel_time, nutrition) = entity
+        .items
+        .get(GENERATOR_FUEL)
+        .and_then(|slot| slot.as_ref())
+        .map_or((0, 0), |fuel| {
+            let time = host
+                .item_burn_time(fuel.item())
+                .map_or(0, |ticks| ticks.max(0) as u32);
+            (time, food_nutrition(&*host, fuel.item()))
+        });
+    let cooking = crate::runtime::cooking(red.as_deref());
+    let recipe_energy = match cooking {
+        crate::runtime::Cooking::Blasting => entity
+            .items
+            .get(GENERATOR_FUEL)
+            .and_then(|slot| slot.as_ref())
+            .and_then(|fuel| blasting_energy(&*host, fuel)),
+        _ => None,
+    };
+    let raw_burn = crate::runtime::generator_raw_burn(cooking, fuel_time, nutrition, recipe_energy);
+    let mut generator = crate::runtime::Generator {
+        burn: int(&entity.nbt, KEY_GENERATOR_BURN),
+        energy: int(&entity.nbt, KEY_ENERGY),
+    };
+    let rf = crate::runtime::generation(tier.generation(), green);
+    let step =
+        crate::runtime::generator_tick(&mut generator, raw_burn, rf, tier.energy_capacity(), green);
+    if step.consume_fuel {
+        consume_fuel(host, level, pos, &mut entity.items, GENERATOR_FUEL);
+        set_int(&mut entity.nbt, KEY_GENERATOR_BURN_TOTAL, step.started);
+    }
+    set_int(&mut entity.nbt, KEY_GENERATOR_BURN, generator.burn);
+    // The capability serves this key: it must be the saved int the pin's docs name.
+    set_int(&mut entity.nbt, KEY_ENERGY, generator.energy);
+    // The flame data slots show the remaining burn; the arrow has no meaning in this mode.
+    entity.data[0] = generator.burn / 20;
+    entity.data[1] = int(&entity.nbt, KEY_GENERATOR_BURN_TOTAL) / 20;
+    entity.data[2] = 0;
+    entity.data[3] = 0;
+    sync_lit(host, pos, generator.burn > 0);
+    let mode = int(&entity.nbt, KEY_REDSTONE_MODE);
+    let subtract = int(&entity.nbt, KEY_REDSTONE_SUBTRACT);
+    let auto_split = int(&entity.nbt, KEY_AUTO_SPLIT);
+    entity.data[4] = mode;
+    entity.data[5] = subtract;
+    entity.data[6] = auto_split;
+    // The jar's generator branch reads the energy handler for its comparator. Recorded
+    // deviation from the jar, which computes container fullness over slots [1, 2, 6]
+    // (BlockIronFurnaceBase.java:305-343): the port answers the FE buffer, the generator's
+    // meaningful state (the 2026-12-19 notes section measures both).
+    publish_strength(
+        host,
+        level,
+        pos,
+        energy_signal(generator.energy, tier.energy_capacity()),
+        mode,
+        subtract,
+    );
+    // The jar's `energyOut()` (:988): the buffer is offered to the neighbours. A block entity
+    // is out of the world during its own tick, so the move waits for `level_tick_post`.
+    queue_energy_push(level, pos);
+}
+
+/// The comparator signal of an energy buffer, as the pin's `EnergyHandler::comparator_signal`:
+/// 0 empty, else `1 + floor(14 * amount / capacity)`.
+fn energy_signal(amount: i32, capacity: i32) -> i32 {
+    if amount <= 0 || capacity <= 0 {
+        return 0;
+    }
+    let amount = amount.min(capacity) as u64;
+    let capacity = capacity as u64;
+    (1 + 14 * amount / capacity) as i32
+}
+
+/// The factory's saved per-slot keys, one int each: the jar's `FactoryCookTime`/
+/// `FactoryTotalCookTime` int arrays (index-suffixed here) and `usedRF` (not saved upstream;
+/// kept so the item's FE correction survives a reload).
+const KEY_FACTORY_COOK: &str = "FactoryCookTime";
+const KEY_FACTORY_TOTAL: &str = "FactoryTotalCookTime";
+const KEY_FACTORY_USED: &str = "FactoryUsedRF";
+
+fn factory_key(base: &str, index: usize) -> String {
+    format!("{base}{index}")
+}
+
+/// One server tick of the factory mode (`BlockIronFurnaceTileBase.java:835-925`), the branch a
+/// factory augment in BLUE selects: the tier's active slots (`factory_range`) cook in parallel,
+/// each from its own recipe and total, out of the FE buffer the block declares.
+fn run_factory(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: [i32; 3],
+    tier: Tier,
+    event: &mut BlockEntityTickEvent<'_>,
+) {
+    let entity = &mut *event.entity;
+    let red = entity
+        .items
+        .get(AUGMENT_RED)
+        .and_then(|slot| slot.as_ref())
+        .map(|stack| stack.item().id(&*host));
+    let green = crate::runtime::green(
+        entity
+            .items
+            .get(AUGMENT_GREEN)
+            .and_then(|slot| slot.as_ref())
+            .map(|stack| stack.item().id(&*host))
+            .as_deref(),
+    );
+    let mut energy = int(&entity.nbt, KEY_ENERGY);
+    let auto_split = int(&entity.nbt, KEY_AUTO_SPLIT) == 1;
+    if auto_split {
+        // `:847-849`: the jar spreads the inputs before cooking each tick.
+        split_factory_inputs(&mut entity.items, tier, false);
+    }
+    for index in crate::runtime::factory_range(tier) {
+        let input_slot = FACTORY_INPUT[index];
+        let output_slot = FACTORY_OUTPUT[index];
+        // The recipe, the output's room and whether an input is there, with every borrow of the
+        // item list ended before the smelt writes it.
+        let (recipe, output_ok, has_input) = {
+            let input = entity.items.get(input_slot).and_then(|slot| slot.as_ref());
+            let recipe =
+                input.and_then(|stack| cooking_recipe(&*host, level, stack, red.as_deref()));
+            let stored = entity.items.get(output_slot).and_then(|slot| slot.as_ref());
+            let output_ok = match (recipe.as_ref().map(|matched| &matched.output), stored) {
+                (Some(_), None) => true,
+                (Some(result), Some(stored)) => {
+                    let max = host.max_stack_size(result.item()).unwrap_or(64).min(64);
+                    stored.same_item(result)
+                        && stored.same_components(result)
+                        && stored.count().saturating_add(result.count()) <= max
+                }
+                (None, _) => false,
+            };
+            (recipe, output_ok, input.is_some())
+        };
+        let recipe_time = recipe.as_ref().map(|matched| matched.processing_time);
+        let mut slot = crate::runtime::FactorySlot {
+            cook: int(&entity.nbt, &factory_key(KEY_FACTORY_COOK, index)),
+            total: int(&entity.nbt, &factory_key(KEY_FACTORY_TOTAL, index)),
+            used: int(&entity.nbt, &factory_key(KEY_FACTORY_USED, index)),
+        };
+        let step = crate::runtime::factory_tick(
+            &mut slot,
+            &mut energy,
+            recipe_time,
+            has_input,
+            output_ok,
+            tier.base_ticks(),
+            green,
+        );
+        if step.smelt
+            && let Some(matched) = &recipe
+        {
+            if auto_split {
+                // `:878-880`: after a slot completes (before the item is moved) the jar
+                // re-splits with the empty-slot guard skipped.
+                split_factory_inputs(&mut entity.items, tier, true);
+            }
+            factory_smelt(&mut entity.items, input_slot, output_slot, &matched.output);
+            let stored = int(&entity.nbt, KEY_EXPERIENCE);
+            set_int(
+                &mut entity.nbt,
+                KEY_EXPERIENCE,
+                xp_after_smelt(stored, matched.experience),
+            );
+        }
+        set_int(
+            &mut entity.nbt,
+            &factory_key(KEY_FACTORY_COOK, index),
+            slot.cook,
+        );
+        set_int(
+            &mut entity.nbt,
+            &factory_key(KEY_FACTORY_TOTAL, index),
+            slot.total,
+        );
+        set_int(
+            &mut entity.nbt,
+            &factory_key(KEY_FACTORY_USED, index),
+            slot.used,
+        );
+        entity.data[7 + index] = slot.cook;
+        entity.data[13 + index] = slot.total;
+    }
+    set_int(&mut entity.nbt, KEY_ENERGY, energy);
+    // The flame is lit while any slot cooks (`isFactoryCooking`, :457-464); the arrow has no
+    // meaning in this mode.
+    let cooking = (0..6).any(|index| int(&entity.nbt, &factory_key(KEY_FACTORY_COOK, index)) > 0);
+    entity.data[0] = 0;
+    entity.data[1] = 0;
+    entity.data[2] = 0;
+    entity.data[3] = 0;
+    let mode = int(&entity.nbt, KEY_REDSTONE_MODE);
+    let subtract = int(&entity.nbt, KEY_REDSTONE_SUBTRACT);
+    entity.data[4] = mode;
+    entity.data[5] = subtract;
+    entity.data[6] = if auto_split { 1 } else { 0 };
+    sync_lit(host, pos, cooking);
+    // The jar's comparator in factory mode counts the factory's own slots
+    // (`BlockIronFurnaceBase.java:305-343`), not the furnace's three.
+    publish_factory_signal(host, level, pos, &entity.items, tier, mode, subtract);
+    // The factory takes FE in; its own buffer is out of the world during this tick, so the
+    // actual move waits for `level_tick_post`.
+    queue_energy_pull(level, pos);
+    let outputs_empty = FACTORY_OUTPUT
+        .iter()
+        .all(|slot| entity.items.get(*slot).is_none_or(|slot| slot.is_none()));
+    release_experience(host, level, pos, &mut entity.nbt, outputs_empty);
+}
+
+/// The jar's auto-split over the tier's active factory inputs (`split`,
+/// `BlockIronFurnaceTileBase.java:540`): the slots are read into [`crate::runtime::SplitItem`]s
+/// (an identity per distinct item, in first-seen order), the pure rule runs, and the counts are
+/// written back - including the one item the fill puts into an empty input.
+fn split_factory_inputs(items: &mut [Option<ItemStack>], tier: Tier, full_check: bool) {
+    let slots: Vec<usize> = crate::runtime::factory_range(tier)
+        .map(|index| FACTORY_INPUT[index])
+        .collect();
+    let mut representatives: Vec<ItemStack> = Vec::new();
+    let mut model: Vec<Option<crate::runtime::SplitItem>> = Vec::with_capacity(slots.len());
+    for slot in &slots {
+        match items.get(*slot).and_then(|stack| stack.as_ref()) {
+            None => model.push(None),
+            Some(stack) => {
+                let known = representatives
+                    .iter()
+                    .position(|known| known.same_item(stack));
+                let item = match known {
+                    Some(index) => index,
+                    None => {
+                        representatives.push(stack.clone());
+                        representatives.len() - 1
+                    }
+                };
+                model.push(Some(crate::runtime::SplitItem {
+                    item: u32::try_from(item).unwrap_or(0),
+                    count: i32::try_from(stack.count()).unwrap_or(0),
+                }));
+            }
+        }
+    }
+    crate::runtime::auto_split(&mut model, full_check);
+    for (index, slot) in slots.iter().enumerate() {
+        let entry = match model[index] {
+            Some(entry) => entry,
+            None => continue,
+        };
+        match items.get_mut(*slot).and_then(|stack| stack.as_mut()) {
+            Some(stack) => {
+                let count = u32::try_from(entry.count).unwrap_or(0);
+                if stack.count() != count {
+                    let _ = stack.set_count(count);
+                }
+            }
+            None => {
+                if let Some(representative) = representatives.get(entry.item as usize) {
+                    let mut stack = representative.clone();
+                    let _ = stack.set_count(1);
+                    if let Some(target) = items.get_mut(*slot) {
+                        *target = Some(stack);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Move one factory item from its input into the output beside it (`smeltFactoryItem`, `:1735-
+/// 1755`): grow the output, then shrink the input by one.
+fn factory_smelt(items: &mut [Option<ItemStack>], input: usize, output: usize, result: &ItemStack) {
+    match items.get_mut(output).and_then(|slot| slot.as_mut()) {
+        Some(stored) => {
+            let _ = stored.set_count(stored.count().saturating_add(result.count()));
+        }
+        None => {
+            if let Some(slot) = items.get_mut(output) {
+                *slot = Some(result.clone());
+            }
+        }
+    }
+    if let Some(Some(mut stack)) = items.get(input).cloned() {
+        let left = stack.count().saturating_sub(1);
+        if left == 0 {
+            items[input] = None;
+        } else if stack.set_count(left).is_ok() {
+            items[input] = Some(stack);
+        }
+    }
+}
+
+/// Factory positions queued for an energy pull, by level: a block entity is out of the world
+/// during its own tick, so the move happens at `level_tick_post`, where both ends are back (the
+/// pin's own rule for cross-block exchange).
+static FACTORY_PULL: Mutex<Vec<(LevelRef, [i32; 3])>> = Mutex::new(Vec::new());
+
+/// Generator positions queued for an energy push, by level: the jar's generator branch calls
+/// `energyOut()` every tick (`BlockIronFurnaceTileBase.java:988`), and the same
+/// out-of-the-world rule waits for `level_tick_post`.
+static GENERATOR_PUSH: Mutex<Vec<(LevelRef, [i32; 3])>> = Mutex::new(Vec::new());
+
+/// Queue one factory for its level's energy pull, once.
+fn queue_energy_pull(level: LevelRef, pos: [i32; 3]) {
+    let mut queue = FACTORY_PULL
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    if !queue
+        .iter()
+        .any(|(queued, at)| *queued == level && *at == pos)
+    {
+        queue.push((level, pos));
+    }
+}
+
+/// Queue one generator for its level's energy push, once.
+fn queue_energy_push(level: LevelRef, pos: [i32; 3]) {
+    let mut queue = GENERATOR_PUSH
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    if !queue
+        .iter()
+        .any(|(queued, at)| *queued == level && *at == pos)
+    {
+        queue.push((level, pos));
+    }
+}
+
+/// After a level's tick: the queued generators push their FE into their neighbours, then every
+/// queued factory pulls FE from the energy handlers beside it, through the ENERGY capability
+/// (`move_energy`, the counterpart of `native_move_energy`).
+///
+/// One FE unit moves once per tick: each move is a transaction that extracts before it inserts,
+/// so a second move in the same tick sees the debited source. A generator that received a push
+/// itself does not push in the same tick (no chain A -> B -> C), and a factory's pull skips a
+/// source that pushed this tick (one source, one transfer).
+pub fn on_level_tick_post(host: &mut dyn ServerHost, level: LevelRef) {
+    let pushes = {
+        let mut queue = GENERATOR_PUSH
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        std::mem::take(&mut *queue)
+    };
+    let mut pushed: Vec<[i32; 3]> = Vec::new();
+    let mut received: Vec<[i32; 3]> = Vec::new();
+    let mut later_push = Vec::new();
+    for (queued_level, generator) in pushes {
+        if queued_level != level {
+            later_push.push((queued_level, generator));
+            continue;
+        }
+        if received.contains(&generator) {
+            continue;
+        }
+        let Some(tier) = block_id(&*host, level, generator)
+            .as_deref()
+            .and_then(Tier::from_block)
+        else {
+            continue;
+        };
+        if push_energy(host, level, generator, tier) > 0 {
+            pushed.push(generator);
+            let [dx, dy, dz] = Direction::Down.normal();
+            received.push([generator[0] + dx, generator[1] + dy, generator[2] + dz]);
+        }
+    }
+    if !later_push.is_empty() {
+        GENERATOR_PUSH
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .extend(later_push);
+    }
+
+    let pulls = {
+        let mut queue = FACTORY_PULL
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        std::mem::take(&mut *queue)
+    };
+    if pulls.is_empty() {
+        return;
+    }
+    let mut later = Vec::new();
+    for (queued_level, factory) in pulls {
+        if queued_level != level {
+            later.push((queued_level, factory));
+            continue;
+        }
+        if !block_id(&*host, level, factory)
+            .as_deref()
+            .is_some_and(|id| Tier::from_block(id).is_some())
+        {
+            continue;
+        }
+        pull_energy(host, level, factory, &pushed);
+    }
+    if !later.is_empty() {
+        FACTORY_PULL
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .extend(later);
+    }
+}
+
+/// One generator's push (`energyOut()`, `BlockIronFurnaceTileBase.java:1216-1244`): offer the FE
+/// buffer to the neighbour below - the jar's default energy-out face (`placeConfig()` writes
+/// DOWN=2; the per-face settings GUI is not carried) - through the ENERGY capability, only
+/// where the neighbour can receive and is not full (the offer is
+/// [`crate::runtime::generator_push`]). Returns what moved.
+fn push_energy(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], tier: Tier) -> u32 {
+    let side = Direction::Down;
+    let [dx, dy, dz] = side.normal();
+    let neighbour = [pos[0] + dx, pos[1] + dy, pos[2] + dz];
+    let capacity = tier.energy_capacity();
+    host.transaction(|host, tx| -> Result<u32, ()> {
+        let Some(from) = level.capability(&mut *host, &ENERGY, pos, Some(side)) else {
+            return Ok(0);
+        };
+        let Some(to) = level.capability(&mut *host, &ENERGY, neighbour, Some(side.opposite()))
+        else {
+            return Ok(0);
+        };
+        let want = crate::runtime::generator_push(
+            i32::try_from(from.amount(&mut *host)).unwrap_or(i32::MAX),
+            capacity,
+            i32::try_from(to.amount(&mut *host)).unwrap_or(i32::MAX),
+            i32::try_from(to.capacity(&mut *host)).unwrap_or(0),
+        );
+        if want == 0 {
+            return Ok(0);
+        }
+        Ok(move_energy(&mut *host, &from, &to, want, tx).unwrap_or(0))
+    })
+    .unwrap_or(0)
+}
+
+/// One factory's six neighbours: move their FE into the factory's own buffer, one transaction per
+/// side so a handler that refuses leaves the others untouched. A neighbour that pushed this tick
+/// is skipped - one source, one transfer.
+fn pull_energy(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], pushed: &[[i32; 3]]) {
+    for side in Direction::ALL {
+        let [dx, dy, dz] = side.normal();
+        let neighbour = [pos[0] + dx, pos[1] + dy, pos[2] + dz];
+        if pushed.contains(&neighbour) {
+            continue;
+        }
+        let _ = host.transaction(|host, tx| -> Result<u32, ()> {
+            let Some(from) =
+                level.capability(&mut *host, &ENERGY, neighbour, Some(side.opposite()))
+            else {
+                return Ok(0);
+            };
+            let Some(to) = level.capability(&mut *host, &ENERGY, pos, Some(side)) else {
+                return Ok(0);
+            };
+            Ok(move_energy(&mut *host, &from, &to, u32::MAX, tx).unwrap_or(0))
+        });
+    }
+}
+
+/// Award the stored experience's whole points at the furnace when its result is gone (the take or
+/// a hopper pull), keeping the fraction.
+fn release_experience(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: [i32; 3],
+    nbt: &mut Compound,
+    output_empty: bool,
+) {
+    if let Some((points, kept)) = xp_release(int(nbt, KEY_EXPERIENCE), output_empty) {
+        let (x, y, z) = (
+            f64::from(pos[0]) + 0.5,
+            f64::from(pos[1]) + 0.5,
+            f64::from(pos[2]) + 0.5,
+        );
+        if level.award_experience(&mut *host, x, y, z, points) {
+            set_int(nbt, KEY_EXPERIENCE, kept);
+        }
+    }
+}
+
+/// The cooking recipe for `stack` in the family the RED augment slot selects, through the
+/// game's own matcher (a data pack's recipe of that type included).
+fn cooking_recipe(
+    host: &dyn Host,
+    level: LevelRef,
+    stack: &ItemStack,
+    red_augment: Option<&str>,
+) -> Option<RecipeMatch> {
+    static KINDS: OnceLock<[Option<Identifier>; 3]> = OnceLock::new();
+    let kinds = KINDS.get_or_init(|| {
+        [
+            "minecraft:smelting",
+            "minecraft:blasting",
+            "minecraft:smoking",
+        ]
+        .map(|id| Identifier::parse(id).ok())
+    });
+    let index = match crate::runtime::cooking(red_augment) {
+        crate::runtime::Cooking::Smelting => 0,
+        crate::runtime::Cooking::Blasting => 1,
+        crate::runtime::Cooking::Smoking => 2,
+    };
+    let kind = kinds[index].as_ref()?;
     let input = RecipeInput::Single(stack.clone());
     level.recipe_for(host, kind, &input).ok().flatten()
 }
@@ -402,8 +1234,8 @@ fn apply_pending(
         return;
     };
     *items = contents.items;
-    if items.len() < SLOTS {
-        items.resize(SLOTS, None);
+    if items.len() < CONTAINER_SLOTS {
+        items.resize(CONTAINER_SLOTS, None);
     }
     write_state(nbt, contents.state);
 }
@@ -439,30 +1271,31 @@ fn block_id(host: &dyn Host, level: LevelRef, pos: [i32; 3]) -> Option<String> {
     level.block(host, pos).map(|key| key.id(host))
 }
 
-/// `Item.getCraftingRemainder`: take one fuel item and keep what it leaves (a lava bucket leaves
-/// an empty bucket), dropping the remainder when the slot cannot hold it.
+/// `Item.getCraftingRemainder`: take one fuel item from `slot` and keep what it leaves (a lava
+/// bucket leaves an empty bucket), dropping the remainder when the slot cannot hold it.
 fn consume_fuel(
     host: &mut dyn ServerHost,
     level: LevelRef,
     pos: [i32; 3],
     items: &mut [Option<ItemStack>],
+    slot: usize,
 ) {
-    let Some(fuel) = items.get(FUEL).and_then(|slot| slot.clone()) else {
+    let Some(fuel) = items.get(slot).and_then(|slot| slot.clone()) else {
         return;
     };
     let remainder = host.item_crafting_remainder(&fuel);
-    let Some(slot) = items.get_mut(FUEL) else {
+    let Some(target) = items.get_mut(slot) else {
         return;
     };
-    let left = slot
+    let left = target
         .as_ref()
         .map_or(0, |stack| stack.count().saturating_sub(1));
     if left == 0 {
-        *slot = remainder;
-    } else if let Some(mut stack) = slot.clone()
+        *target = remainder;
+    } else if let Some(mut stack) = target.clone()
         && stack.set_count(left).is_ok()
     {
-        *slot = Some(stack);
+        *target = Some(stack);
         if let Some(remainder) = remainder {
             let _ = level.spawn_item(
                 &mut *host,
@@ -680,7 +1513,7 @@ fn capture(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> Content
         let state = entity
             .data(&*host)
             .map_or_else(State::default, |nbt| read_state(&nbt));
-        let items = (0..SLOTS as u32)
+        let items = (0..CONTAINER_SLOTS as u32)
             .map(|slot| entity.item_slot(&*host, slot).ok().flatten())
             .collect();
         return Contents { items, state };
@@ -903,7 +1736,7 @@ fn upgrade_steps(host: &mut dyn ServerHost, pos: [i32; 3], steps: i32) -> String
     let slots = host.block_entity(level, pos).map_or_else(
         || "no-block-entity".to_owned(),
         |entity| {
-            (0..SLOTS)
+            (0..CONTAINER_SLOTS)
                 .map(|slot| slot_text(entity, &*host, slot))
                 .collect::<Vec<_>>()
                 .join(",")
@@ -933,7 +1766,8 @@ fn integer(invocation: &CommandInvocation, name: &str) -> Option<i32> {
     }
 }
 
-/// The tier, position, burn/cook counters and the three slots, as `/ironfurnaces info` prints them.
+/// The tier, position, burn/cook counters (the generator's own saved burn in generator mode),
+/// the slots, the augments, xp, energy and the factory slots, as `/ironfurnaces info` prints them.
 fn readout(host: &mut dyn ServerHost, pos: [i32; 3]) -> String {
     let Some(level) = host.level(host.dimension()) else {
         return NO_FURNACE.to_owned();
@@ -947,22 +1781,72 @@ fn readout(host: &mut dyn ServerHost, pos: [i32; 3]) -> String {
     let Some(entity) = host.block_entity(level, pos) else {
         return NO_FURNACE.to_owned();
     };
-    let state = entity
-        .data(&*host)
-        .map_or_else(State::default, |nbt| read_state(&nbt));
+    let data = entity.data(&*host);
+    let state = data.as_ref().map_or_else(State::default, read_state);
+    let experience = data.as_ref().map_or(0, |nbt| int(nbt, KEY_EXPERIENCE));
+    let energy = data.as_ref().map_or(0, |nbt| int(nbt, KEY_ENERGY));
+    // In generator mode the flame is the generator's own saved burn (GeneratorBurn and its
+    // total, kept in twentieths of a tick); the furnace keys are not written there.
+    let generator_mode =
+        slot_text(entity, &*host, AUGMENT_BLUE).starts_with("ironfurnaces:augment_generator");
+    let (burn, burn_total) = if generator_mode {
+        (
+            data.as_ref().map_or(0, |nbt| int(nbt, KEY_GENERATOR_BURN)) / 20,
+            data.as_ref()
+                .map_or(0, |nbt| int(nbt, KEY_GENERATOR_BURN_TOTAL))
+                / 20,
+        )
+    } else {
+        (state.burn, state.burn_total)
+    };
+    // The factory's twelve slots and six cook counters, for the harness's per-slot parse.
+    let factory_in = FACTORY_INPUT
+        .iter()
+        .map(|slot| slot_text(entity, &*host, *slot))
+        .collect::<Vec<_>>()
+        .join(",");
+    let factory_out = FACTORY_OUTPUT
+        .iter()
+        .map(|slot| slot_text(entity, &*host, *slot))
+        .collect::<Vec<_>>()
+        .join(",");
+    let saved_progress: [(i32, i32); 6] = std::array::from_fn(|index| {
+        let cook = data
+            .as_ref()
+            .map_or(0, |nbt| int(nbt, &factory_key(KEY_FACTORY_COOK, index)));
+        let total = data
+            .as_ref()
+            .map_or(0, |nbt| int(nbt, &factory_key(KEY_FACTORY_TOTAL, index)));
+        (cook, total)
+    });
+    let factory_progress = crate::runtime::factory_progress(tier, saved_progress)
+        .iter()
+        .map(|(cook, total)| format!("{cook}/{total}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let auto_split = data.as_ref().map_or(0, |nbt| int(nbt, KEY_AUTO_SPLIT));
     format!(
-        "ironfurnaces {} {} {} {} burn={}/{} cook={}/{} input={} fuel={} output={}",
+        "ironfurnaces {} {} {} {} burn={}/{} cook={}/{} input={} fuel={} output={} red={} green={} blue={} xp={} energy={} factory_in={} factory_out={} factory_progress={} auto_split={}",
         tier.label(),
         pos[0],
         pos[1],
         pos[2],
-        state.burn,
-        state.burn_total,
+        burn,
+        burn_total,
         state.progress,
         state.total,
         slot_text(entity, &*host, INPUT),
         slot_text(entity, &*host, FUEL),
         slot_text(entity, &*host, OUTPUT),
+        slot_text(entity, &*host, AUGMENT_RED),
+        slot_text(entity, &*host, AUGMENT_GREEN),
+        slot_text(entity, &*host, AUGMENT_BLUE),
+        xp_text(experience),
+        energy,
+        factory_in,
+        factory_out,
+        factory_progress,
+        auto_split,
     )
 }
 
@@ -1001,6 +1885,66 @@ fn block_pos(invocation: &CommandInvocation, name: &str) -> Option<[i32; 3]> {
 }
 
 // ---------------------------------------------------------------------------
+// Stored experience (the XP a furnace's smelts leave for its owner)
+// ---------------------------------------------------------------------------
+
+/// The saved experience, in hundredths of a point: an integer, so the fraction a 0.7-XP smelt
+/// leaves survives a save. Upstream keeps a recipe-count map instead and resolves each recipe's
+/// experience when it awards (`BlockIronFurnaceTileBase.java:2108-2126`); the total is the same.
+const KEY_EXPERIENCE: &str = "Experience";
+
+/// A recipe's experience in hundredths of a point: `0.7` is `70` (the f32 is 0.6999999…).
+fn experience_hundredths(experience: f32) -> i32 {
+    (experience * 100.0).round().max(0.0) as i32
+}
+
+/// The stored experience after one completed smelt.
+fn xp_after_smelt(stored: i32, experience: f32) -> i32 {
+    stored
+        .max(0)
+        .saturating_add(experience_hundredths(experience))
+}
+
+/// What a take awards (`ExperienceOrb.award`) and what stays saved: whole points out, the
+/// fraction kept for the next take.
+fn xp_split(stored: i32) -> (u32, i32) {
+    let stored = stored.max(0);
+    ((stored / 100) as u32, stored % 100)
+}
+
+/// The readout's `xp=` value: points and hundredths, `1.70`.
+fn xp_text(stored: i32) -> String {
+    let (points, hundredths) = xp_split(stored);
+    format!("{points}.{hundredths:02}")
+}
+
+/// What a tick releases once the result slot is empty (the output was taken or pulled out):
+/// whole points to award and the fraction kept. `None` when the result is still there or no
+/// whole point is stored.
+fn xp_release(stored: i32, output_empty: bool) -> Option<(u32, i32)> {
+    if !output_empty {
+        return None;
+    }
+    let (points, kept) = xp_split(stored);
+    (points > 0).then_some((points, kept))
+}
+
+/// `IBlockExtension.getExpDrop` for a furnace: the saved experience is what a broken furnace
+/// hands back, as upstream does at `BlockIronFurnaceBase.java:296`. The block entity is still
+/// in the world when the drop is computed, so its saved compound is the source.
+pub fn experience_drop(
+    level: &dyn LevelHost,
+    event: &mut mod_api::ExpDropEvent<'_>,
+) -> Option<i32> {
+    if !is_furnace_state(level, event.state) {
+        return None;
+    }
+    let data = level.block_entity_data(event.block_entity?)?;
+    let (points, _) = xp_split(int(&data, KEY_EXPERIENCE));
+    (points > 0).then_some(points as i32)
+}
+
+// ---------------------------------------------------------------------------
 // Comparator output / settings-gated redstone modes (0.2.4)
 // ---------------------------------------------------------------------------
 
@@ -1013,10 +1957,10 @@ const SIGNAL_SCALE: f32 = 14.0;
 /// The jar's `getRedstoneSignalFromContainer` for the furnace branch, on plain fills.
 ///
 /// Each fill is `(count, item_max_stack)`; a slot contributes `count / min(64, item_max)` when
-/// non-empty. The sum is divided by the slot count (three, for every tier of the furnace branch),
-/// scaled by 14 and floored, then one is added when any slot holds an item. This is byte-for-byte
-/// the formula at `BlockIronFurnaceBase.java:345-363` of commit `41fde020` (4.3.2); the generator
-/// and factory slot sets are out of scope, so the formula is tier-independent here.
+/// non-empty. The sum is divided by the slot count (three for the furnace branch, the jar's
+/// factory set in factory mode), scaled by 14 and floored, then one is added when any slot holds
+/// an item. This is byte-for-byte the formula at `BlockIronFurnaceBase.java:345-363` of commit
+/// `41fde020` (4.3.2); the generator's energy signal is a separate source.
 fn comparator_fullness(fills: &[(u32, u32)]) -> i32 {
     if fills.is_empty() {
         return 0;
@@ -1051,6 +1995,8 @@ pub(crate) fn gated_signal(fullness: i32, mode: i32, subtract: i32) -> i32 {
 /// unconfigured furnace is in mode 0 and answers no signal, exactly as upstream does.
 const KEY_REDSTONE_MODE: &str = "RedstoneMode";
 const KEY_REDSTONE_SUBTRACT: &str = "RedstoneSubtract";
+/// The jar's `furnaceSettings.autoSplit` (settings index 11): 1 spreads factory inputs.
+const KEY_AUTO_SPLIT: &str = "AutoSplit";
 
 /// The last gated strength each furnace reported, keyed by level key and position.
 ///
@@ -1102,22 +2048,74 @@ fn publish_signal(
 ) {
     // The jar's `getRedstoneSignalFromContainer` divides each non-empty slot's count by the
     // smaller of the container's 64 and that item's own max stack (a bucket is 1, not 64).
-    let fills: Vec<(u32, u32)> = items
-        .iter()
-        .map(|slot| {
-            slot.as_ref().map_or_else(
-                || (0, CONTAINER_MAX_STACK),
-                |stack| {
-                    (
-                        stack.count(),
-                        host.max_stack_size(stack.item())
-                            .unwrap_or(CONTAINER_MAX_STACK),
-                    )
-                },
-            )
-        })
-        .collect();
-    let strength = gated_signal(comparator_fullness(&fills), mode, subtract);
+    let mut fills = Vec::with_capacity(items.len());
+    for slot in items {
+        fills.push(slot_fill(&*host, slot.as_ref()));
+    }
+    publish_strength(
+        host,
+        level,
+        pos,
+        comparator_fullness(&fills),
+        mode,
+        subtract,
+    );
+}
+
+/// One slot's `(count, item max stack)` for the comparator's fullness formula: empty is
+/// `(0, 64)`, else the stack's count over `min(64, the item's own max stack)`.
+fn slot_fill(host: &dyn ServerHost, stack: Option<&ItemStack>) -> (u32, u32) {
+    let Some(stack) = stack else {
+        return (0, CONTAINER_MAX_STACK);
+    };
+    let max = host
+        .max_stack_size(stack.item())
+        .unwrap_or(CONTAINER_MAX_STACK);
+    (stack.count(), max)
+}
+
+/// The comparator's source in factory mode (`getComparatorInputOverride`,
+/// `BlockIronFurnaceBase.java:305-343`): the active factory inputs and outputs of the tier, not
+/// the furnace's three slots. Mirrors the gated strength like [`publish_signal`].
+fn publish_factory_signal(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: [i32; 3],
+    items: &[Option<ItemStack>],
+    tier: Tier,
+    mode: i32,
+    subtract: i32,
+) {
+    let slots = crate::runtime::factory_comparator_slots(tier);
+    let mut fills = Vec::with_capacity(slots.len());
+    for &slot in slots {
+        fills.push(slot_fill(
+            &*host,
+            items.get(slot).and_then(|slot| slot.as_ref()),
+        ));
+    }
+    publish_strength(
+        host,
+        level,
+        pos,
+        comparator_fullness(&fills),
+        mode,
+        subtract,
+    );
+}
+
+/// Mirror one already-computed source strength through the settings gate and wake the
+/// neighbours when it changes. The source is the container's fullness in the furnace mode and
+/// the energy handler's signal in the generator mode.
+fn publish_strength(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: [i32; 3],
+    source: i32,
+    mode: i32,
+    subtract: i32,
+) {
+    let strength = gated_signal(source, mode, subtract);
     let dimension = host.dimension().to_owned();
     let changed = signals().insert((dimension, pos), strength) != Some(strength);
     if changed && let Some(state) = level.block_state(&*host, pos) {
@@ -1145,10 +2143,10 @@ fn set_redstone(host: &mut dyn ServerHost, pos: [i32; 3], mode: i32, subtract: i
     set_int(&mut data, KEY_REDSTONE_MODE, mode);
     set_int(&mut data, KEY_REDSTONE_SUBTRACT, subtract);
     let _ = entity.merge_data(host, data);
-    let items: Vec<Option<ItemStack>> = (0..SLOTS)
+    let items: Vec<Option<ItemStack>> = (0..CONTAINER_SLOTS)
         .map(|slot| entity.item_slot(&*host, slot as u32).ok().flatten())
         .collect();
-    publish_signal(host, level, pos, &items, mode, subtract);
+    publish_signal(host, level, pos, &items[..=OUTPUT], mode, subtract);
     format!(
         "ironfurnaces redstone {} {} {} tier={} mode={mode} subtract={subtract}",
         pos[0],
@@ -1174,16 +2172,22 @@ pub fn settings_button(host: &mut dyn ServerHost, event: &mut mod_api::MenuButto
     let (mode, subtract) = crate::screen::apply(press, mode, subtract);
     set_int(&mut event.entity.nbt, KEY_REDSTONE_MODE, mode);
     set_int(&mut event.entity.nbt, KEY_REDSTONE_SUBTRACT, subtract);
+    let mut auto_split = int(&event.entity.nbt, KEY_AUTO_SPLIT);
+    if press == crate::screen::SettingsPress::AutoSplit {
+        auto_split = crate::screen::toggle_auto_split(auto_split);
+        set_int(&mut event.entity.nbt, KEY_AUTO_SPLIT, auto_split);
+    }
     // The client reads the values back from the menu's data slots on the next change.
     event.entity.data[4] = mode;
     event.entity.data[5] = subtract;
+    event.entity.data[6] = auto_split;
     let pos = event.context.pos;
     if let Some(level) = host.level(host.dimension()) {
         publish_signal(&mut *host, level, pos, &event.entity.items, mode, subtract);
     }
     if let Some(player) = host.player(event.context.player) {
         let line = format!(
-            "ironfurnaces settings {} {} {} mode={mode} subtract={subtract}",
+            "ironfurnaces settings {} {} {} mode={mode} subtract={subtract} auto_split={auto_split}",
             pos[0], pos[1], pos[2]
         );
         let _ = player.tell(&mut *host, Text::literal(line));
@@ -1216,19 +2220,89 @@ mod tests {
     }
 
     #[test]
-    fn the_container_is_the_three_slot_furnace_menu() {
+    fn the_container_is_the_nineteen_slot_furnace_menu() {
         let declared = container();
-        assert_eq!(declared.slots, 3);
+        assert_eq!(declared.slots, 19);
         assert_eq!(declared.inputs, vec![0, 1]);
         assert_eq!(declared.outputs, vec![2]);
-        // The three slot ids stay vanilla's; the menu type is ours so the drawn settings panel
-        // opens on a right click (a mod container is not opened by the engine itself).
+        // The nineteen slot ids are 300..318: the vanilla furnace's three, the three augments,
+        // the generator's fuel, the factory's six inputs and six outputs. The menu type is ours
+        // so the drawn settings panel opens on a right click (a mod container is not opened by
+        // the engine itself).
         assert_eq!(
             declared.menu.as_deref(),
             Some("ironfurnaces:furnace_settings")
         );
-        for face in declared.faces {
-            assert_eq!(face, vec![0, 1, 2], "every face reaches all three slots");
+        // Automation reaches the smelting slots only: an augment, the generator's fuel and the
+        // factory's slots are the player's, through the menu, never a hopper's. The per-face map
+        // is asserted in `the_container_faces_are_the_jars_worldly_container_defaults`.
+        for face in &declared.faces {
+            assert!(
+                face.iter().all(|slot| *slot <= OUTPUT),
+                "a face reaches a menu-only slot: {face:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_container_faces_are_the_jars_worldly_container_defaults() {
+        // `placeConfig()` (`BlockIronFurnaceTileBase.java:2150-2161`), read by
+        // `IgetSlotsForFace` (`:1926-1955`): down is the output face (mode 2), up takes
+        // input and fuel (mode 1), the four sides take fuel (mode 4). `ModContainer`
+        // orders the faces down, up, north, south, west, east.
+        let declared = container();
+        assert_eq!(declared.faces[0], vec![OUTPUT], "down: the output face");
+        assert_eq!(declared.faces[1], vec![INPUT, FUEL], "up: input and fuel");
+        for (face, slots) in declared.faces.iter().enumerate().skip(2) {
+            assert_eq!(*slots, vec![FUEL], "side face {face}: fuel only");
+        }
+        // No automation path may reach an augment slot (3-5) or the generator's fuel (6): the
+        // jar never lists them in `IgetSlotsForFace` for the furnace mode and refuses them in
+        // `IisItemValidForSlot`; they are the player's through the menu alone.
+        for slots in declared
+            .faces
+            .iter()
+            .chain([&declared.inputs, &declared.outputs])
+        {
+            for slot in slots {
+                assert!(*slot <= OUTPUT, "automation reaches slot {slot}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_augment_slots_take_their_own_colour_only_and_one_item() {
+        // Upstream: SlotIronFurnaceAugmentRed mayPlace ItemAugmentRed (blasting, smoking),
+        // green takes ItemAugmentGreen (speed, fuel), blue takes ItemAugmentBlue
+        // (factory, generator); every augment slot is one item. The other slots are the
+        // menu engine's own rule and are left untouched.
+        for (item, want) in [
+            ("ironfurnaces:augment_blasting", 3),
+            ("ironfurnaces:augment_smoking", 3),
+            ("ironfurnaces:augment_speed", 4),
+            ("ironfurnaces:augment_fuel", 4),
+            ("ironfurnaces:augment_factory", 5),
+            ("ironfurnaces:augment_generator", 5),
+        ] {
+            for slot in [3, 4, 5] {
+                let mut max = 64;
+                let fits = augment_rule(slot, item, &mut max);
+                assert_eq!(fits, slot == want, "{item} in slot {slot}");
+                if slot == want {
+                    assert_eq!(max, 1, "{item} is one item in slot {slot}");
+                }
+            }
+        }
+        // A non-augment item is refused by every augment slot, and the smelting slots are not
+        // this rule's to decide.
+        for slot in [3, 4, 5] {
+            let mut max = 64;
+            assert!(!augment_rule(slot, "minecraft:coal", &mut max));
+        }
+        for slot in [0, 1, 2] {
+            let mut max = 64;
+            assert!(augment_rule(slot, "minecraft:coal", &mut max));
+            assert_eq!(max, 64, "slot {slot} keeps its own stack limit");
         }
     }
 
@@ -1574,5 +2648,82 @@ mod tests {
     fn the_gate_clamps_to_the_pins_range() {
         assert_eq!(gated_signal(20, 3, 0), 15);
         assert_eq!(gated_signal(-3, 3, 0), 0);
+    }
+
+    #[test]
+    fn a_full_factory_input_reads_the_factory_fullness() {
+        // One full 64 stack over the jar's factory slot set: netherite counts twelve
+        // (floor(14/12) + 1 = 2), iron counts four (floor(14/4) + 1 = 4). The furnace's
+        // three slots read 5 for the same stack, which is the differential the e2e reads.
+        let one_full = |slots: &[usize]| {
+            let mut fills = vec![(0, 64); slots.len()];
+            fills[0] = (64, 64);
+            comparator_fullness(&fills)
+        };
+        let netherite = crate::runtime::factory_comparator_slots(Tier::Netherite);
+        let iron = crate::runtime::factory_comparator_slots(Tier::Iron);
+        assert_eq!(one_full(netherite), 2);
+        assert_eq!(one_full(iron), 4);
+        assert_eq!(comparator_fullness(&[(64, 64), (0, 64), (0, 64)]), 5);
+    }
+
+    #[test]
+    fn a_smelt_stores_its_recipe_experience_in_hundredths() {
+        // The f32 of 0.7 is 0.6999999, so a truncation would lose a hundredth: this rounds.
+        assert_eq!(experience_hundredths(0.7), 70);
+        assert_eq!(experience_hundredths(1.0), 100);
+        assert_eq!(xp_after_smelt(0, 0.7), 70);
+        assert_eq!(xp_after_smelt(70, 0.7), 140);
+    }
+
+    #[test]
+    fn a_take_awards_whole_points_and_keeps_the_fraction() {
+        assert_eq!(xp_split(0), (0, 0));
+        assert_eq!(xp_split(70), (0, 70));
+        assert_eq!(xp_split(100), (1, 0));
+        assert_eq!(xp_split(170), (1, 70));
+    }
+
+    #[test]
+    fn a_tick_releases_stored_points_only_once_the_result_is_gone() {
+        assert_eq!(xp_release(0, true), None);
+        assert_eq!(xp_release(70, true), None, "no whole point yet");
+        assert_eq!(xp_release(170, false), None, "the result is still there");
+        assert_eq!(xp_release(170, true), Some((1, 70)));
+    }
+
+    #[test]
+    fn the_xp_readout_is_points_and_hundredths() {
+        assert_eq!(xp_text(0), "0.00");
+        assert_eq!(xp_text(70), "0.70");
+        assert_eq!(xp_text(170), "1.70");
+    }
+
+    #[test]
+    fn the_energy_buffer_is_the_jars_tier_table_and_moves_both_ways() {
+        // `Registrar::block_energy`: the factory branch takes FE in (`:838-843`) and the
+        // generator branch gives it out (`:929-934`). One static declaration cannot switch
+        // with the mode, so both directions are declared on every face and the mode's tick
+        // decides which one it uses (recorded deviation).
+        for tier in Tier::ALL {
+            let buffer = energy_buffer(tier);
+            assert_eq!(buffer.capacity, tier.energy_capacity(), "{tier:?}");
+            assert_eq!(buffer.max_insert, tier.energy_capacity(), "{tier:?}");
+            assert_eq!(buffer.max_extract, tier.energy_capacity(), "{tier:?}");
+            assert_eq!(buffer.insert_faces, [true; 6], "{tier:?}");
+            assert_eq!(buffer.extract_faces, [true; 6], "{tier:?}");
+        }
+    }
+
+    #[test]
+    fn the_energy_signal_is_the_pins_comparator_formula() {
+        // `EnergyHandler::comparator_signal`: 1 + floor(14 * amount / capacity), 0 empty.
+        assert_eq!(energy_signal(0, 80_000), 0);
+        assert_eq!(energy_signal(80_000, 80_000), 15);
+        assert_eq!(energy_signal(40_000, 80_000), 8);
+        assert_eq!(energy_signal(1, 80_000), 1);
+        // Never above 15 or below 0, whatever the saved value says.
+        assert_eq!(energy_signal(160_000, 80_000), 15);
+        assert_eq!(energy_signal(-5, 80_000), 0);
     }
 }

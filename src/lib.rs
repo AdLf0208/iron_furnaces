@@ -73,6 +73,16 @@ impl Hooks for Mod {
     ) -> Flow {
         support::run_command(host, event)
     }
+
+    /// After a level's tick: a factory furnace queued by its own tick pulls FE from the energy
+    /// handlers beside it. A block entity is out of the world during its own tick, so the
+    /// cross-block move waits for this moment, where both ends are back.
+    fn level_tick_post(&self, host: HostSide<'_>, event: &mut mod_api::LevelTickPostEvent) {
+        let HostSide::Server(host) = host else {
+            return;
+        };
+        support::on_level_tick_post(host, event.level);
+    }
 }
 
 /// The Part the game asks about every tier furnace: it ticks on the server, each tick runs the
@@ -127,6 +137,16 @@ impl BlockPart for Furnace {
                 [event.pos.x, event.pos.y, event.pos.z],
             );
         }
+    }
+
+    /// `IBlockExtension.getExpDrop`: a broken furnace gives back the experience its smelts
+    /// stored (upstream's own break path, `BlockIronFurnaceBase.java:296`).
+    fn exp_drop(
+        &self,
+        level: &dyn mod_api::LevelHost,
+        event: &mut mod_api::ExpDropEvent<'_>,
+    ) -> Option<i32> {
+        support::experience_drop(level, event)
     }
 }
 

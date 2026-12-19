@@ -41,6 +41,8 @@ CONCRETE = {
     "c:storage_blocks/gold": "minecraft:gold_block",
     "minecraft:stone_tool_materials": "minecraft:cobblestone",
     "minecraft:soul_fire_base_blocks": "minecraft:soul_sand",
+    "c:stones": "minecraft:stone",
+    "c:dusts/redstone": "minecraft:redstone",
 }
 
 
@@ -184,10 +186,14 @@ def main() -> int:
         return placed
 
     recipes = sorted(
-        [*RECIPE_DIR.glob("furnaces/*.json"), *RECIPE_DIR.glob("upgrades/*.json")]
+        [
+            *RECIPE_DIR.glob("furnaces/*.json"),
+            *RECIPE_DIR.glob("upgrades/*.json"),
+            *RECIPE_DIR.glob("augments/*.json"),
+        ]
     )
-    if len(recipes) != 32:
-        raise SystemExit(f"expected 32 carried recipes, found {len(recipes)}")
+    if len(recipes) != 38:
+        raise SystemExit(f"expected 38 carried recipes, found {len(recipes)}")
 
     failures: list[str] = []
     skipped: list[str] = []
