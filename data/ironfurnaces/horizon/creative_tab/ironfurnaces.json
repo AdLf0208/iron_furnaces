@@ -29,6 +29,18 @@
     "ironfurnaces:upgrade_gold2",
     "ironfurnaces:upgrade_allthemodium",
     "ironfurnaces:upgrade_vibranium",
-    "ironfurnaces:upgrade_unobtainium"
+    "ironfurnaces:upgrade_unobtainium",
+    "ironfurnaces:augment_blasting",
+    "ironfurnaces:augment_factory",
+    "ironfurnaces:augment_fuel",
+    "ironfurnaces:augment_generator",
+    "ironfurnaces:augment_smoking",
+    "ironfurnaces:augment_speed",
+    "ironfurnaces:item_spooky",
+    "ironfurnaces:item_xmas",
+    "ironfurnaces:rainbow_core",
+    "ironfurnaces:rainbow_plating",
+    "ironfurnaces:million_furnace",
+    "ironfurnaces:rainbow_coal"
   ]
 }

@@ -1,5 +1,5 @@
-//! Iron Furnaces for Horizon — twelve tiered fuel furnaces (copper … netherite, silver and the
-//! three modded tiers).
+//! Iron Furnaces for Horizon — thirteen tiered fuel furnaces (copper … netherite, silver, the
+//! three modded tiers and the rainbow million furnace).
 //!
 //! Ported from Iron Furnaces 4.3.2 (`Qelifern/IronFurnacesNeoForge` branch 4.3.2, Apache-2.0).
 //! [`runtime`] is the pure truth — the tier table, the cook/burn scaling and the furnace tick —
@@ -43,7 +43,7 @@ struct Mod;
 
 #[mod_api::horizon_mod]
 impl Hooks for Mod {
-    /// Declare what the game answers for the twelve blocks (`EntityBlock` plus NeoForge's
+    /// Declare what the game answers for the thirteen blocks (`EntityBlock` plus NeoForge's
     /// `RegisterCapabilitiesEvent`): one block entity type holding all of them, the Part that
     /// ticks it, and the three-slot furnace container on every tier.
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
@@ -72,6 +72,16 @@ impl Hooks for Mod {
         event: &mut RunModCommandEvent<'_>,
     ) -> Flow {
         support::run_command(host, event)
+    }
+
+    /// After a level's tick: a factory furnace queued by its own tick pulls FE from the energy
+    /// handlers beside it. A block entity is out of the world during its own tick, so the
+    /// cross-block move waits for this moment, where both ends are back.
+    fn level_tick_post(&self, host: HostSide<'_>, event: &mut mod_api::LevelTickPostEvent) {
+        let HostSide::Server(host) = host else {
+            return;
+        };
+        support::on_level_tick_post(host, event.level);
     }
 }
 
@@ -127,6 +137,28 @@ impl BlockPart for Furnace {
                 [event.pos.x, event.pos.y, event.pos.z],
             );
         }
+    }
+
+    /// `IBlockExtension.getExpDrop`: a broken furnace gives back the experience its smelts
+    /// stored (upstream's own break path, `BlockIronFurnaceBase.java:296`).
+    fn exp_drop(
+        &self,
+        level: &dyn mod_api::LevelHost,
+        event: &mut mod_api::ExpDropEvent<'_>,
+    ) -> Option<i32> {
+        support::experience_drop(level, event)
+    }
+
+    /// `IBlockExtension.onDestroyedByPlayer`: upstream's `onRemove` drops a broken million
+    /// furnace from its owner's furnace list (`BlockIronFurnaceBase.java:288-292`). Left to
+    /// vanilla removal (`None`).
+    fn on_destroyed_by_player(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut mod_api::OnDestroyedByPlayerEvent<'_>,
+    ) -> Option<bool> {
+        support::forget_furnace(host, event);
+        None
     }
 }
 

@@ -41,6 +41,8 @@ CONCRETE = {
     "c:storage_blocks/gold": "minecraft:gold_block",
     "minecraft:stone_tool_materials": "minecraft:cobblestone",
     "minecraft:soul_fire_base_blocks": "minecraft:soul_sand",
+    "c:stones": "minecraft:stone",
+    "c:dusts/redstone": "minecraft:redstone",
 }
 
 
@@ -62,6 +64,9 @@ def concrete_id(spec: object) -> str:
             return str(spec["item"])
         if "tag" in spec:
             spec = "#" + str(spec["tag"])
+    if isinstance(spec, list):
+        # A list ingredient (any of these) matches with one of its members.
+        return concrete_id(spec[0])
     assert isinstance(spec, str), f"unrecognised recipe key {spec!r}"
     key = spec[1:] if spec.startswith("#") else spec
     if key.startswith("c:furnaces/"):
@@ -173,21 +178,32 @@ def main() -> int:
         return stack[0]
 
     def grid(recipe: dict) -> list[tuple[int, str]]:
-        key = {symbol: concrete_id(spec) for symbol, spec in recipe["key"].items()}
-        placed = []
-        for row, line in enumerate(recipe["pattern"]):
-            if len(line) != 3:
-                raise SystemExit(f"unexpected pattern row {line!r} in {recipe}")
-            for col, symbol in enumerate(line):
-                if symbol != " ":
-                    placed.append((100 + row * 3 + col, key[symbol]))
-        return placed
+        if "pattern" in recipe:
+            key = {symbol: concrete_id(spec) for symbol, spec in recipe["key"].items()}
+            placed = []
+            for row, line in enumerate(recipe["pattern"]):
+                if len(line) != 3:
+                    raise SystemExit(f"unexpected pattern row {line!r} in {recipe}")
+                for col, symbol in enumerate(line):
+                    if symbol != " ":
+                        placed.append((100 + row * 3 + col, key[symbol]))
+            return placed
+        # A shapeless recipe (the two holiday items): the order is free, so the
+        # ingredients go into the first slots, one item each.
+        if "ingredients" in recipe:
+            return [(100 + index, concrete_id(spec)) for index, spec in enumerate(recipe["ingredients"])]
+        raise SystemExit(f"unrecognised recipe shape {recipe}")
 
     recipes = sorted(
-        [*RECIPE_DIR.glob("furnaces/*.json"), *RECIPE_DIR.glob("upgrades/*.json")]
+        [
+            *RECIPE_DIR.glob("furnaces/*.json"),
+            *RECIPE_DIR.glob("upgrades/*.json"),
+            *RECIPE_DIR.glob("augments/*.json"),
+            *RECIPE_DIR.glob("*.json"),
+        ]
     )
-    if len(recipes) != 32:
-        raise SystemExit(f"expected 32 carried recipes, found {len(recipes)}")
+    if len(recipes) != 43:
+        raise SystemExit(f"expected 43 carried recipes, found {len(recipes)}")
 
     failures: list[str] = []
     skipped: list[str] = []
